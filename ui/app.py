@@ -48,6 +48,11 @@ from src.whisper_cpp_backend import (
     DEFAULT_VULKAN_MODEL,
     get_vulkan_setup_status,
 )
+from ui.config_store import (
+    get_default_config_path,
+    load_gui_config,
+    save_gui_config,
+)
 from ui.video_picker import (
     DetectedVideoItem,
     InputInspectionResult,
@@ -566,7 +571,7 @@ class TranscriberApp(ctk.CTk, VideoPickerMixin):
 
     _STAGE_STYLES = STAGE_STYLES
 
-    def __init__(self) -> None:
+    def __init__(self, config_path: Path | None = None) -> None:
         super().__init__()
         ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("blue")
@@ -575,6 +580,9 @@ class TranscriberApp(ctk.CTk, VideoPickerMixin):
         self.main_py = self.project_dir / "main.py"
         self.setup_gpu_ps1 = self.project_dir / "setup_gpu_vulkan.ps1"
         self.app_icon_path = self.project_dir / "assets" / "app_icon.ico"
+        self.config_path = (
+            config_path if config_path is not None else get_default_config_path(self.project_dir)
+        )
 
         self.title("Transcriptor de Clases → NotebookLM")
         self.geometry("1120x820")
@@ -642,6 +650,7 @@ class TranscriberApp(ctk.CTk, VideoPickerMixin):
         self._attach_variable_traces()
         self._apply_preset(DEFAULT_PRESET_NAME)
         self._load_default_electronics_context()
+        self._restore_saved_config()
         self._sync_mode_widgets()
         self._update_interval_state()
         self._ui_ready = True
@@ -650,7 +659,7 @@ class TranscriberApp(ctk.CTk, VideoPickerMixin):
         self.bind("<Configure>", self._on_root_configure, add="+")
         self.bind("<Unmap>", self._on_root_unmap, add="+")
         self.protocol("WM_DELETE_WINDOW", self._on_close_window)
-        self.after(60, self._poll_queue)
+        self._poll_after_id: str | None = self.after(60, self._poll_queue)
 
     def _build_variables(self) -> None:
         self.input_path_var = ctk.StringVar(value="")
@@ -699,6 +708,9 @@ class TranscriberApp(ctk.CTk, VideoPickerMixin):
         self.timestamp_interval_var = ctk.StringVar(value="60")
         self.srt_var = ctk.BooleanVar(value=False)
         self.keep_audio_var = ctk.BooleanVar(value=False)
+        self.clean_asr_loops_var = ctk.BooleanVar(value=True)
+        self.generate_index_var = ctk.BooleanVar(value=True)
+        self.notify_on_finish_var = ctk.BooleanVar(value=True)
 
         self.stage_var = ctk.StringVar(value="Inactivo")
         self.video_title_var = ctk.StringVar(value="Video actual: —")
@@ -2120,6 +2132,150 @@ class TranscriberApp(ctk.CTk, VideoPickerMixin):
         self.vk_disable_f16_var.set(preset.whisper_cpp_disable_f16)
         self._sync_mode_widgets()
 
+    def _collect_persisted_config(self) -> dict[str, Any]:
+        is_zoomed = False
+        geometry_str = ""
+        try:
+            is_zoomed = str(self.state()) == "zoomed"
+        except Exception:
+            is_zoomed = False
+        try:
+            geom = str(self.winfo_geometry())
+            if geom and not geom.startswith("1x1"):
+                geometry_str = geom
+        except Exception:
+            geometry_str = ""
+
+        return {
+            "input_path": self.input_path_var.get().strip(),
+            "output_dir": self.output_dir_var.get().strip() or "salida_clases",
+            "mode": self.mode_var.get(),
+            "preset": self.preset_var.get(),
+            "model": self.model_var.get().strip(),
+            "device": self.device_var.get(),
+            "compute_type": self.compute_type_var.get(),
+            "lang": self.lang_var.get().strip() or "es",
+            "cpu_threads": self.cpu_threads_var.get().strip(),
+            "num_workers": self.num_workers_var.get().strip(),
+            "beam_size": self.beam_size_var.get().strip(),
+            "batch_size": self.batch_size_var.get().strip(),
+            "vad_min_silence_ms": self.vad_silence_var.get().strip(),
+            "vad_speech_pad_ms": self.vad_pad_var.get().strip(),
+            "no_condition_on_previous_text": bool(self.no_prev_text_var.get()),
+            "whisper_cpp_bin": self.whisper_cpp_bin_var.get().strip(),
+            "whisper_cpp_model": self.whisper_cpp_model_var.get().strip(),
+            "vk_vad_model": self.vk_vad_model_var.get().strip(),
+            "best_of": self.vk_best_of_var.get().strip(),
+            "vad": bool(self.vk_vad_var.get()),
+            "sns": bool(self.vk_suppress_nst_var.get()),
+            "nfa": bool(self.vk_no_flash_var.get()),
+            "disable_coopmat": bool(self.vk_disable_coopmat_var.get()),
+            "disable_f16": bool(self.vk_disable_f16_var.get()),
+            "timestamp_mode": self.timestamp_mode_var.get(),
+            "timestamp_interval": self.timestamp_interval_var.get().strip(),
+            "srt": bool(self.srt_var.get()),
+            "keep_audio": bool(self.keep_audio_var.get()),
+            "auto_collapse": bool(self.auto_collapse_var.get()),
+            "clean_asr_loops": bool(self.clean_asr_loops_var.get()),
+            "generate_index": bool(self.generate_index_var.get()),
+            "notify_on_finish": bool(self.notify_on_finish_var.get()),
+            "include_context_note": bool(self.include_context_note_var.get()),
+            "limit": self.limit_var.get().strip(),
+            "geometry": geometry_str,
+            "zoomed": is_zoomed,
+        }
+
+    def _save_persisted_config(self) -> None:
+        try:
+            save_gui_config(self.config_path, self._collect_persisted_config())
+        except OSError:
+            pass
+
+    def _restore_saved_config(self) -> None:
+        data, warnings = load_gui_config(self.config_path)
+        for warn in warnings:
+            self._append_console(f"[CONFIG] {warn}\n")
+        if not data:
+            return
+
+        saved_mode = data.get("mode")
+        if isinstance(saved_mode, str) and saved_mode in HARDWARE_MODES:
+            self.mode_var.set(saved_mode)
+            self.engine_var.set(
+                "whisper-cpp-vulkan" if saved_mode == MODE_AMD_VULKAN else "faster-whisper"
+            )
+
+        saved_preset = data.get("preset")
+        if isinstance(saved_preset, str) and saved_preset in ENGINE_PRESETS:
+            self._apply_preset(saved_preset)
+
+        str_var_map: dict[str, ctk.StringVar] = {
+            "output_dir": self.output_dir_var,
+            "model": self.model_var,
+            "lang": self.lang_var,
+            "cpu_threads": self.cpu_threads_var,
+            "num_workers": self.num_workers_var,
+            "beam_size": self.beam_size_var,
+            "batch_size": self.batch_size_var,
+            "vad_min_silence_ms": self.vad_silence_var,
+            "vad_speech_pad_ms": self.vad_pad_var,
+            "whisper_cpp_bin": self.whisper_cpp_bin_var,
+            "whisper_cpp_model": self.whisper_cpp_model_var,
+            "vk_vad_model": self.vk_vad_model_var,
+            "best_of": self.vk_best_of_var,
+            "timestamp_interval": self.timestamp_interval_var,
+            "limit": self.limit_var,
+        }
+        for key, var in str_var_map.items():
+            val = data.get(key)
+            if isinstance(val, str) and (val or key in ("limit", "whisper_cpp_bin", "whisper_cpp_model", "vk_vad_model")):
+                var.set(val)
+
+        if data.get("device") in DEVICE_CHOICES:
+            self.device_var.set(data["device"])
+        if data.get("compute_type") in COMPUTE_TYPE_CHOICES:
+            self.compute_type_var.set(data["compute_type"])
+        if data.get("timestamp_mode") in TIMESTAMP_MODE_CHOICES:
+            self.timestamp_mode_var.set(data["timestamp_mode"])
+
+        bool_var_map: dict[str, ctk.BooleanVar] = {
+            "no_condition_on_previous_text": self.no_prev_text_var,
+            "vad": self.vk_vad_var,
+            "sns": self.vk_suppress_nst_var,
+            "nfa": self.vk_no_flash_var,
+            "disable_coopmat": self.vk_disable_coopmat_var,
+            "disable_f16": self.vk_disable_f16_var,
+            "srt": self.srt_var,
+            "keep_audio": self.keep_audio_var,
+            "auto_collapse": self.auto_collapse_var,
+            "clean_asr_loops": self.clean_asr_loops_var,
+            "generate_index": self.generate_index_var,
+            "notify_on_finish": self.notify_on_finish_var,
+            "include_context_note": self.include_context_note_var,
+        }
+        for key, var in bool_var_map.items():
+            if key in data and isinstance(data[key], bool):
+                var.set(data[key])
+
+        self._last_output_dir_str = self.output_dir_var.get().strip()
+
+        geom = data.get("geometry")
+        if isinstance(geom, str) and geom:
+            try:
+                self.geometry(geom)
+            except Exception:
+                pass
+        if data.get("zoomed") is True:
+            try:
+                self.state("zoomed")
+            except Exception:
+                pass
+
+        saved_input = data.get("input_path", "")
+        if isinstance(saved_input, str) and saved_input and Path(saved_input).exists():
+            self.input_path_var.set(saved_input)
+            self._trigger_inspection()
+
     def _restore_defaults(self) -> None:
         self._apply_preset(DEFAULT_PRESET_NAME)
         self.lang_var.set("es")
@@ -2133,7 +2289,12 @@ class TranscriberApp(ctk.CTk, VideoPickerMixin):
         self.timestamp_interval_var.set("60")
         self.srt_var.set(False)
         self.keep_audio_var.set(False)
+        self.auto_collapse_var.set(True)
+        self.clean_asr_loops_var.set(True)
+        self.generate_index_var.set(True)
+        self.notify_on_finish_var.set(True)
         self._update_interval_state()
+        self._save_persisted_config()
 
     def _set_controls_locked(self, locked: bool) -> None:
         self._is_running = locked
@@ -2508,6 +2669,7 @@ class TranscriberApp(ctk.CTk, VideoPickerMixin):
 
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
 
+        self._save_persisted_config()
         self._stop_output_highlight()
         self._close_video_picker()
         self._stop_requested = False
@@ -2713,7 +2875,8 @@ class TranscriberApp(ctk.CTk, VideoPickerMixin):
         except queue.Empty:
             pass
         finally:
-            self.after(50, self._poll_queue)
+            if self.winfo_exists():
+                self._poll_after_id = self.after(50, self._poll_queue)
 
     def _update_batch_progress(self, completed: int, total: int) -> None:
         self._batch_total = total
@@ -2942,12 +3105,19 @@ class TranscriberApp(ctk.CTk, VideoPickerMixin):
                 return
             self._stop_requested = True
             terminate_process_tree(self._process)
+        if self._poll_after_id is not None:
+            try:
+                self.after_cancel(self._poll_after_id)
+            except Exception:
+                pass
+            self._poll_after_id = None
         if self._icon_after_id is not None:
             try:
                 self.after_cancel(self._icon_after_id)
             except Exception:
                 pass
             self._icon_after_id = None
+        self._save_persisted_config()
         self._close_video_picker()
         self._cleanup_target_videos_tmp()
         self._stop_output_highlight()

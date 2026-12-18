@@ -27,6 +27,9 @@ salida_clases/
 models/
 tools/whisper_cpp/
 
+# Configuración local de la GUI (rutas personales)
+config.json
+
 # Ejecutable launcher compilado localmente (fuente e icono se versionan)
 TranscriptorClases.exe
 launcher/*.exe

@@ -727,7 +727,10 @@ class TestGuiHelpersAndApp(unittest.TestCase):
         self.assertEqual(cmd_with_log[cmd_with_log.index("--target-videos-file") + 1], "tmp_sel.txt")
 
     def test_gui_full_interaction_flow(self) -> None:
-        app: gui.TranscriberApp | None = gui.TranscriberApp()
+        cfg_tmp = tempfile.TemporaryDirectory()
+        app: gui.TranscriberApp | None = gui.TranscriberApp(
+            config_path=Path(cfg_tmp.name) / "config.json"
+        )
         try:
             app.withdraw()
             if sys.platform == "win32":
@@ -1108,6 +1111,7 @@ class TestGuiHelpersAndApp(unittest.TestCase):
         finally:
             if app is not None:
                 app._on_close_window()
+            cfg_tmp.cleanup()
 
 
 if __name__ == "__main__":

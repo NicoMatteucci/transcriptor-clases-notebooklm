@@ -28,9 +28,9 @@ Podés compilar el ejecutable liviano (~52 KB, usando `csc.exe` integrado en Win
 ```
 
 *(El archivo `TranscriptorClases.exe` compilado se ignora en Git; el código fuente `launcher/TranscriptorLauncher.cs`, `build_exe.ps1`, `scripts/generate_icon.ps1` y `assets/app_icon.ico` sí quedan versionados.)*
-2. **Selector de entrada con checklist múltiple:** elegí una **Carpeta**, un **Archivo `.zip`** o un **Video suelto** para listar automáticamente todos los videos encontrados con checkboxes (marcados por defecto), tamaño y badge verde **`✓ lista`** si ya existe su `.txt` en la carpeta de salida.
-   - Usá los botones **`Todos`**, **`Ninguno`** o **`Solo pendientes`** para elegir un subconjunto exacto sin tipear nombres ni tildes (1 video usa `--target-video`, varios usan `--target-videos-file` temporal y todos procesan el lote completo).
-   - Cambiar la **Carpeta salida** o terminar una corrida refresca los badges **`✓ lista`** sin pisar tu selección actual.
+2. **Desplegable multi-select flotante de videos:** elegí una **Carpeta**, un **Archivo `.zip`** o un **Video suelto** para habilitar el selector compacto **Videos** (p. ej. `15 / 15 videos seleccionados (15 ya listas)   ▾`) y el atajo rápido **`Solo pendientes`**.
+   - Al hacer clic en el desplegable se abre un **panel flotante** con buscador en vivo por nombre (filtra sin perder la selección de los ocultos), botones **`Todos`**, **`Ninguno`** y **`Solo pendientes`**, checkboxes con tamaño/origen, badge verde **`✓ lista`** si ya existe su `.txt` y botón **`Listo`** (`Esc` o clic afuera para cerrar).
+   - 1 video marcado usa `--target-video`, 2+ usan `--target-videos-file` temporal y todos procesan el lote completo; cambiar la **Carpeta salida** o terminar una corrida refresca los badges **`✓ lista`** sin pisar tu selección actual.
 3. **Tarjetas plegables y consola expandible:** tanto **`▾ 1. Entrada`** como **`▾ 2. Motor y salida`** se pueden plegar en cualquier momento (incluso durante una corrida) dejando un resumen compacto de 1 línea en la cabecera y cediendo todo el alto libre a **Consola en vivo**.
    - El botón **`Compactar config`** / **`Expandir config`** pliega o despliega ambas tarjetas en un clic.
    - El checkbox **`Auto-plegar al iniciar`** (activado por defecto) compacta ambas tarjetas automáticamente al arrancar para maximizar la consola desde el primer segundo.
@@ -46,7 +46,7 @@ Podés compilar el ejecutable liviano (~52 KB, usando `csc.exe` integrado en Win
      - `GPU AMD RX 5600 XT Estable (Safe Mode)`: `large-v3-turbo-q5_0`, `-nfa`, `COOPMAT=0` y **`GGML_VK_DISABLE_F16=1`** (FP32).
    - **Preset GPU NVIDIA:**
      - `GPU NVIDIA (CUDA)`: `faster-whisper`, `cuda`, `float16`, `large-v3-turbo`, `beam_size=5`.
-5. En modo **`GPU AMD (Vulkan)`**, el panel muestra el **estado en vivo** (`Vulkan DLL`, `whisper-cli+Vulkan`, `Modelo ggml`, `Silero VAD`) y el botón **"Preparar GPU AMD (Auto-setup)"**, que ejecuta `setup_gpu_vulkan.ps1` viendo todo el progreso en la consola integrada.
+5. En modo **`GPU AMD (Vulkan)`**, el panel muestra la fila compacta de **estado en vivo** (`Vulkan DLL`, `whisper-cli+Vulkan`, `Modelo ggml`, `Silero VAD`), el sub-toggle **`▸ Opciones Vulkan`** (colapsado automáticamente cuando todo está listo y desplegado si falta algún requisito, con rutas de `whisper-cli.exe`/`ggml`/`Silero VAD`, `best_of` y flags Vulkan), **`Refrescar`** y el botón **"Preparar GPU AMD (Auto-setup)"**, que ejecuta `setup_gpu_vulkan.ps1` viendo todo el progreso en la consola integrada.
 6. Abrí **Contexto (Electrónica)** para ver, editar o limpiar el `initial_prompt` y la nota ASR del `.txt` (viene pre-cargada para Electrónica Aplicada).
 7. **Aviso visual de salida, Detener/reanudar y logs persistentes:**
    - Al finalizar una transcripción con clases listas, el botón **`Abrir carpeta`** se resalta con un borde verde pulsante sutil (y si `2. Motor y salida` está plegada, la señal también se refleja en `▸ 2. Motor y salida` hasta desplegarla). El resaltado se apaga automáticamente al abrir la carpeta, cambiar la carpeta de salida o iniciar otra corrida.
@@ -170,7 +170,7 @@ Variables soportadas: `TRANSCRIBE_ENGINE`, `TRANSCRIBE_DEVICE`, `TRANSCRIBE_COMP
 
 - `build_exe.ps1` / `launcher/TranscriptorLauncher.cs`: compilan el ejecutable liviano `TranscriptorClases.exe` vía `csc.exe` con icono embebido y opción `-CreateDesktopShortcut`.
 - `scripts/generate_icon.ps1` / `assets/app_icon.ico`: generador e icono multi-resolución (`16, 32, 48, 64, 256` px) usado por la ventana GUI (`AppUserModelID`) y por el launcher `.exe`.
-- `transcribir_gui.cmd` / `gui.py`: lanzador de doble clic e interfaz gráfica (CustomTkinter) con tarjetas plegables (`Compactar config`, `Auto-plegar al iniciar`), checklist múltiple de videos con badges `✓ lista`, selector **Modo CPU / GPU AMD Vulkan / GPU NVIDIA**, presets, botón **Preparar GPU AMD (Auto-setup)**, panel de contexto Electrónica Aplicada, resaltado verde de `Abrir carpeta`, progreso en vivo y mini terminal.
+- `transcribir_gui.cmd` / `gui.py`: lanzador de doble clic e interfaz gráfica (CustomTkinter) con tarjetas plegables (`Compactar config`, `Auto-plegar al iniciar`), desplegable multi-select flotante de videos con buscador y badges `✓ lista`, selector **Modo CPU / GPU AMD Vulkan / GPU NVIDIA**, presets, panel Vulkan compacto con sub-toggle **`Opciones Vulkan`** y botón **Preparar GPU AMD (Auto-setup)**, panel de contexto Electrónica Aplicada, resaltado verde de `Abrir carpeta`, progreso en vivo y mini terminal siempre visible.
 - `setup_gpu_vulkan.ps1`: instalador automático e idempotente de `whisper-cli.exe` + DLLs Vulkan, modelo `ggml-*.bin` y Silero VAD v6.2.0.
 - `transcribir.cmd` / `transcribir.ps1` / `transcribir.sh`: lanzadores de consola con auto-setup de `.venv`.
 - `main.py`: CLI con `argparse`, `--target-video` / `--target-videos-file`, protocolo `--gui-events`, motores `faster-whisper` y `whisper-cpp-vulkan`, batching, contexto ASR, RTF/ETA y reanudación `[SKIP]`.

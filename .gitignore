@@ -1,0 +1,40 @@
+# Entornos virtuales
+.venv/
+venv/
+env/
+
+# Cachés de Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Archivos de entrada y salida pesados
+*.zip
+salida_clases/
+*.opus
+*.wav
+*.mp4
+*.mkv
+*.mov
+*.avi
+*.webm
+*.m4v
+
+# Binarios y modelos locales de whisper.cpp
+models/
+tools/whisper_cpp/
+
+# Temporales y logs sueltos
+*.part
+*.log
+*.dump_req
+*.dump_done
+
+# Sistema operativo / editores
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

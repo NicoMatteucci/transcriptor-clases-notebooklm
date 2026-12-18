@@ -1,0 +1,153 @@
+# Transcriptor de Clases (ZIP o Video) para NotebookLM
+
+Herramienta en Python (con **interfaz gráfica** y **CLI**) para procesar archivos `.zip` descargados de Google Drive con clases virtuales grabadas (videos de 2+ horas / ~1 GB+) **sin descomprimir el ZIP completo**, o **videos sueltos** (`.mp4`, `.mkv`, `.mov`, `.avi`, `.webm`, `.m4v`), generando transcripciones limpias con timestamps y contexto técnico listas para **NotebookLM**.
+
+Soporta tanto **CPU acelerado por lotes (`faster-whisper` batched en Intel Core i9-10850KF)** como **GPU AMD Radeon RX 5600 XT vía `whisper.cpp` Vulkan** (con auto-setup en un clic) y **GPU NVIDIA CUDA**, para que puedas comparar velocidad y calidad sobre una misma clase.
+
+## Interfaz gráfica (GUI)
+
+La forma más cómoda de usar el proyecto es con la aplicación de escritorio en modo oscuro (**CustomTkinter**):
+
+1. Hacé doble clic en **`transcribir_gui.cmd`** (o ejecutá `.\transcribir_gui.cmd` desde PowerShell/CMD).
+   - La primera vez, si falta `.venv` o todavía no está instalado `customtkinter`, el lanzador instala `requirements.txt` automáticamente en consola y luego abre la app.
+   - En las aperturas siguientes se abre directo con `pythonw.exe`, sin dejar ninguna ventana negra detrás.
+2. Elegí una **Carpeta**, un **Archivo `.zip`** o un **Video suelto**: el desplegable **Video** se llena automáticamente con `"Todos los videos (lote completo)"` y cada archivo encontrado para transcribir 1 solo video sin tipear nombres ni tildes.
+3. Elegí el **Modo** (`CPU (i9-10850KF)` | `GPU AMD (Vulkan)` | `GPU NVIDIA (CUDA)`): al cambiar de modo se aplica automáticamente su preset recomendado y la lista de modelos compatible.
+   - **Presets CPU (`faster-whisper`):**
+     - `i9-10850KF Turbo (Recomendado)`: `cpu`, `int8`, `small`, `10` hilos, `beam_size=1`, `batch_size=8`, VAD `500/250 ms`, sin contexto previo.
+     - `i9-10850KF Rápido (Base)`: igual a Turbo pero con modelo `base` y `batch_size=8`.
+     - `i9-10850KF Calidad (Medium)`: `cpu`, `int8`, `medium`, `beam_size=2`, secuencial (`batch_size=0`).
+   - **Presets GPU AMD RX 5600 XT (`whisper.cpp` Vulkan — `6` hilos, `-bs 1`, `-bo 1`, `-sns`, `--vad`, `-mc 0`):**
+     - `GPU AMD RX 5600 XT Sweet Spot (Turbo q5_0)`: `large-v3-turbo-q5_0`, `-nfa`, `COOPMAT=0`, `FP16` activo.
+     - `GPU AMD RX 5600 XT Rápido (small-q5_1)`: `small-q5_1`, `-nfa`, `COOPMAT=0`.
+     - `GPU AMD RX 5600 XT Turbo (Flash Attn ON)`: `large-v3-turbo-q5_0`, Flash Attention y CoopMat habilitados.
+     - `GPU AMD RX 5600 XT Estable (Safe Mode)`: `large-v3-turbo-q5_0`, `-nfa`, `COOPMAT=0` y **`GGML_VK_DISABLE_F16=1`** (FP32).
+   - **Preset GPU NVIDIA:**
+     - `GPU NVIDIA (CUDA)`: `faster-whisper`, `cuda`, `float16`, `large-v3-turbo`, `beam_size=5`.
+4. En modo **`GPU AMD (Vulkan)`**, el panel muestra el **estado en vivo** (`Vulkan DLL`, `whisper-cli+Vulkan`, `Modelo ggml`, `Silero VAD`) y el botón **"Preparar GPU AMD (Auto-setup)"**, que ejecuta `setup_gpu_vulkan.ps1` viendo todo el progreso en la consola integrada.
+5. Abrí **Contexto (Electrónica)** para ver, editar o limpiar el `initial_prompt` y la nota ASR del `.txt` (viene pre-cargada para Electrónica Aplicada).
+6. **Detener, reanudar y logs persistentes:**
+   - Al pulsar **Detener** (o cerrar la ventana confirmando), la GUI solicita primero un volcado de backtrace (`faulthandler`) al archivo de log y luego finaliza limpiamente el árbol de procesos (`ffmpeg` / `whisper-cli` / setup). Todos los `.txt` ya terminados quedan intactos y se saltean automáticamente con `[SKIP]` al reanudar.
+   - Cada corrida guarda un log persistente con timestamps, heartbeat cada `15 s` y watchdog automático en `salida_clases/logs/` (accesible en un clic desde el botón **Abrir logs** arriba de la consola).
+   - Al terminar, el indicador junto a **Consola en vivo** conserva el tiempo total de la corrida (`● Listo · HH:MM:SS`, `● Detenido · HH:MM:SS` o `● Error · HH:MM:SS`) hasta iniciar la siguiente.
+
+## Modo CPU (`faster-whisper` batched) vs. Modo GPU AMD (`whisper.cpp` Vulkan)
+
+### 1. Auto-setup de GPU AMD (Vulkan) con `setup_gpu_vulkan.ps1`
+
+> **Aclaración importante:** los releases oficiales de `ggml-org/whisper.cpp` para Windows solo incluyen compilaciones CPU/CUDA (no traen backend Vulkan). Por eso el proyecto descarga un build comunitario Windows con Vulkan o te permite instalarlo manualmente.
+
+Podés preparar todo en un solo comando desde PowerShell (o con el botón **"Preparar GPU AMD (Auto-setup)"** en la GUI):
+
+```powershell
+# Descarga whisper-cli.exe + DLLs Vulkan, ggml-large-v3-turbo-q5_0.bin y Silero VAD v6.2.0
+.\setup_gpu_vulkan.ps1
+
+# O eligiendo otro modelo cuantizado (ej. small-q5_1 o medium-q5_0)
+.\setup_gpu_vulkan.ps1 -Model small-q5_1
+
+# Si falta Visual C++ 2015-2022 Redistributable x64 (error 0xC0000135):
+.\setup_gpu_vulkan.ps1 -InstallVCRedist
+```
+
+Qué deja listo el script (y dónde colocarlos si preferís instalación manual):
+- **Binario comunitario Windows Vulkan** en `tools/whisper_cpp/` (`whisper-cli.exe`, `ggml-vulkan.dll`, `ggml.dll`, `ggml-base.dll`, `ggml-cpu.dll`, `whisper.dll`):
+  - Fuente automática: [eviscerations/whisper-windows-mcp (releases)](https://github.com/eviscerations/whisper-windows-mcp/releases) (`whisper-vulkan-win-x64.zip`).
+  - Alternativas manuales: [DomoticX/whisper.cpp-windows-vulkan](https://github.com/DomoticX/whisper.cpp-windows-vulkan) y [jerryshell/whisper.cpp-windows-vulkan-bin](https://github.com/jerryshell/whisper.cpp-windows-vulkan-bin).
+- **Modelo `ggml-*.bin`** en `models/` desde [huggingface.co/ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp/tree/main).
+- **Silero VAD** en `models/ggml-silero-v6.2.0.bin` desde [huggingface.co/ggml-org/whisper-vad](https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v6.2.0.bin).
+
+### 2. Modelos `ggml` recomendados para Radeon RX 5600 XT (6 GB VRAM)
+
+| Modelo (`-Model`) | Archivo en `models/` | Tamaño aprox. | Uso recomendado |
+| :--- | :--- | :---: | :--- |
+| **`large-v3-turbo-q5_0`** *(Default)* | `ggml-large-v3-turbo-q5_0.bin` | ~574 MB | Mejor equilibrio velocidad/precisión en español técnico |
+| **`small-q5_1`** | `ggml-small-q5_1.bin` | ~190 MB | Máxima velocidad en GPU, ideal para pruebas rápidas |
+| **`small-q8_0`** | `ggml-small-q8_0.bin` | ~264 MB | Rápido con mínima cuantización |
+| **`medium-q5_0`** | `ggml-medium-q5_0.bin` | ~539 MB | Alternativa sólida a `large-v3-turbo-q5_0` |
+| **`large-v3-turbo`** | `ggml-large-v3-turbo.bin` | ~1.6 GB | Precisión completa sin cuantizar (entra en 6 GB VRAM) |
+| **`base-q5_1`** | `ggml-base-q5_1.bin` | ~60 MB | Ultra rápido para borradores |
+
+> **Nunca uses modelos `*.en.bin` para clases en español:** solo entienden inglés y devuelven `[FOREIGN]`. Tanto `setup_gpu_vulkan.ps1` como `whisper_cpp_backend.py` los rechazan automáticamente cuando el idioma no es `en`.
+
+### 3. Perillas de velocidad y estabilidad en `whisper.cpp` (AMD Windows)
+
+- **`-bs 1 -bo 1`** (`--beam-size 1 --whisper-cpp-best-of 1`): evita que `-bs 1` quede penalizado por el default interno `-bo 5`.
+- **`-mc 0`** (`--no-condition-on-previous-text`): corta bucles de repetición en clases largas.
+- **`-sns`** (`--whisper-cpp-suppress-nst`): suprime tokens de no-voz.
+- **`--vad --vad-model models/ggml-silero-v6.2.0.bin`** (`--whisper-cpp-vad`): saltea silencios largos igual que `vad_filter=True` en `faster-whisper`.
+- **`-nfa` + `GGML_VK_DISABLE_COOPMAT=1` / `GGML_VK_DISABLE_COOPMAT2=1`**: activados por defecto para evitar bugs en drivers AMD Windows.
+- **`GGML_VK_DISABLE_F16=1`** (`--whisper-cpp-disable-f16`, preset *Estable / Safe Mode*): fuerza FP32 si tu driver Adrenalin presenta artefactos o cierres en FP16.
+- **Aviso de overlays en AMD Windows:** cerrá overlays de pantalla (como **FPS Monitor**, RivaTuner / MSI Afterburner o similares) si `whisper-cli.exe` se cierra inesperadamente al inicializar Vulkan.
+- **Error `0xC0000135` (`STATUS_DLL_NOT_FOUND`):** instalá Visual C++ 2015–2022 Redistributable x64:
+  ```powershell
+  winget install -e --id Microsoft.VCRedist.2015+.x64
+  ```
+
+## Tip para NotebookLM (*Configurar chat*)
+
+Además de la nota ASR opcional que se guarda al comienzo de cada `.txt`, podés pegar estas instrucciones en NotebookLM → **Configurar chat** (*Custom instructions*):
+
+> *Las fuentes son transcripciones automáticas (ASR) de clases universitarias de Electrónica Aplicada en español. Pueden contener pequeños errores fonéticos u ortográficos en siglas, subíndices, unidades o ecuaciones (por ejemplo: Vbe, Vce, Vgs, Ic, gm, ro, rpi, CMRR, MOSFET, BJT, AOP, LM741, Widlar, Wilson, kHz, mA, uA, dB). Corregí e interpretá esos términos según el contexto técnico sin inventar datos que no figuren en las clases, y citá siempre los timestamps `[HH:MM:SS]` correspondientes.*
+
+## Uso rápido por consola (Windows)
+
+Usá **`.\transcribir.cmd`** directamente desde PowerShell o CMD (auto-crea `.venv` la primera vez y configura UTF-8):
+
+```powershell
+# 1 solo video exacto desde un .zip (rutas/nombres con espacios entre comillas dobles)
+.\transcribir.cmd .\clases_drive.zip "Clase 01 - Introduccion.mp4"
+
+# Lote completo de un .zip
+.\transcribir.cmd .\clases_drive.zip
+
+# Video suelto o carpeta mixta
+.\transcribir.cmd .\Clase_01.mp4
+.\transcribir.cmd .\carpeta_con_clases\
+```
+
+### Variables de entorno opcionales (`transcribir.cmd` / `transcribir.ps1` / `transcribir.sh`)
+
+```powershell
+# Modo CPU Turbo (small + batched 8 + beam 1 + contexto Electrónica)
+$env:TRANSCRIBE_MODEL = "small"
+$env:TRANSCRIBE_BATCH_SIZE = "8"
+$env:TRANSCRIBE_BEAM_SIZE = "1"
+$env:TRANSCRIBE_NO_PREV_TEXT = "1"
+$env:TRANSCRIBE_USE_DEFAULT_ELECTRONICS_CONTEXT = "1"
+.\transcribir.cmd .\clases_drive.zip "Clase 01.mp4"
+
+# Modo GPU AMD Vulkan (auto-preparando Vulkan si falta con TRANSCRIBE_AUTO_SETUP_GPU=1)
+$env:TRANSCRIBE_ENGINE = "whisper-cpp-vulkan"
+$env:TRANSCRIBE_MODEL = "large-v3-turbo-q5_0"
+$env:TRANSCRIBE_AUTO_SETUP_GPU = "1"
+.\transcribir.cmd .\clases_drive.zip "Clase 01.mp4"
+```
+
+Variables soportadas: `TRANSCRIBE_ENGINE`, `TRANSCRIBE_DEVICE`, `TRANSCRIBE_COMPUTE_TYPE`, `TRANSCRIBE_MODEL`, `TRANSCRIBE_BATCH_SIZE`, `TRANSCRIBE_BEAM_SIZE`, `TRANSCRIBE_CPU_THREADS`, `TRANSCRIBE_VAD_MIN_SILENCE_MS`, `TRANSCRIBE_VAD_SPEECH_PAD_MS`, `TRANSCRIBE_INITIAL_PROMPT`, `TRANSCRIBE_CONTEXT_NOTE`, `TRANSCRIBE_USE_DEFAULT_ELECTRONICS_CONTEXT=1`, `TRANSCRIBE_NO_CONTEXT_NOTE=1`, `TRANSCRIBE_WHISPER_CPP_BIN`, `TRANSCRIBE_WHISPER_CPP_MODEL`, `TRANSCRIBE_BEST_OF`, `TRANSCRIBE_SUPPRESS_NST` (`0`/`1`), `TRANSCRIBE_VAD` (`0`/`1`), `TRANSCRIBE_VAD_MODEL`, `TRANSCRIBE_NO_FLASH_ATTN` (`0`/`1`), `TRANSCRIBE_DISABLE_COOPMAT` (`0`/`1`), `TRANSCRIBE_DISABLE_F16` (`0`/`1`), `TRANSCRIBE_AUTO_SETUP_GPU=1`, `TRANSCRIBE_SRT=1`, `TRANSCRIBE_KEEP_AUDIO=1`, `TRANSCRIBE_LANG`, `TRANSCRIBE_TIMESTAMP_MODE`, `TRANSCRIBE_TIMESTAMP_INTERVAL`, `TRANSCRIBE_OUTPUT_DIR`, `TRANSCRIBE_NO_PREV_TEXT=1`.
+
+## Logs y diagnóstico (watchdog `faulthandler`)
+
+- Todas las ejecuciones guardan un registro con flush inmediato en **`salida_clases/logs/run_YYYYMMDD_HHMMSS[_<pid>].log`** (podés abrir la carpeta directo con el botón **Abrir logs** de la GUI).
+- El log incluye el comando exacto ejecutado, cambios de etapa, `stderr` de `ffmpeg` / `whisper-cli.exe`, eventos de fallback/`[SKIP]`, métricas RTF/ETA, heartbeats cada `15 s` y tracebacks completos ante errores o al pulsar **Detener**.
+- En CLI podés personalizar el log y el watchdog con:
+  - `--log-file <ruta>`: fuerza un archivo de log específico.
+  - `--watchdog-seconds <N>`: intervalo de volcado automático de `faulthandler` si un paso queda colgado (default `90`; `0` lo desactiva).
+
+## Requisitos previos (Windows)
+
+1. **`ffmpeg` en el `PATH`:** `winget install Gyan.FFmpeg` (reiniciar terminal).
+2. **Python 3.10+:** `.venv` y `requirements.txt` se instalan solos la primera vez al abrir `transcribir_gui.cmd` o `transcribir.cmd`.
+3. **(Solo para GPU AMD Vulkan):** driver **AMD Adrenalin** (`vulkan-1.dll`) y **VC++ 2015–2022 Redistributable x64** (`winget install -e --id Microsoft.VCRedist.2015+.x64`).
+
+## Estructura del proyecto
+
+- `transcribir_gui.cmd` / `gui.py`: lanzador de doble clic e interfaz gráfica (CustomTkinter) con selector **Modo CPU / GPU AMD Vulkan / GPU NVIDIA**, presets, botón **Preparar GPU AMD (Auto-setup)**, panel de contexto Electrónica Aplicada, progreso en vivo y mini terminal.
+- `setup_gpu_vulkan.ps1`: instalador automático e idempotente de `whisper-cli.exe` + DLLs Vulkan, modelo `ggml-*.bin` y Silero VAD v6.2.0.
+- `transcribir.cmd` / `transcribir.ps1` / `transcribir.sh`: lanzadores de consola con auto-setup de `.venv`.
+- `main.py`: CLI con `argparse`, protocolo `--gui-events`, motores `faster-whisper` y `whisper-cpp-vulkan`, batching, contexto ASR, RTF/ETA y reanudación `[SKIP]`.
+- `src/extractor.py`: extracción a Opus o WAV 16 kHz mono desde `.zip` (`pipe:0` + fallback temporal con normalización de `\`) o videos sueltos.
+- `src/transcriber.py`: `faster-whisper` (secuencial y `BatchedInferencePipeline`), constantes de Electrónica Aplicada y formateo `.txt` / `.srt`.
+- `src/whisper_cpp_backend.py`: backend GPU AMD Vulkan (`whisper-cli.exe`), validación `*.en.bin`, `-bo`, `-sns`, `--vad`, `GGML_VK_DISABLE_F16`, diagnóstico `0xC0000135` y `get_vulkan_setup_status`.
+- `src/run_logger.py`: logger persistente por corrida, heartbeat periódico, watchdog `faulthandler` (con señal `.dump_req` / `.dump_done` compatible con Windows) y lector de pipes `read1(4096)`.
+- `requirements.txt`: `faster-whisper>=1.1.0`, `av>=11,<19`, `customtkinter>=5.2.2`.

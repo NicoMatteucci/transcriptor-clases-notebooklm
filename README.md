@@ -28,13 +28,16 @@ Podés compilar el ejecutable liviano (~52 KB, usando `csc.exe` integrado en Win
 ```
 
 *(El archivo `TranscriptorClases.exe` compilado se ignora en Git; el código fuente `launcher/TranscriptorLauncher.cs`, `build_exe.ps1`, `scripts/generate_icon.ps1` y `assets/app_icon.ico` sí quedan versionados.)*
-2. **Desplegable multi-select flotante de videos:** elegí una **Carpeta**, un **Archivo `.zip`** o un **Video suelto** para habilitar el selector compacto **Videos** (p. ej. `15 / 15 videos seleccionados (15 ya listas)   ▾`) y el atajo rápido **`Solo pendientes`**.
-   - Al hacer clic en el desplegable se abre un **panel flotante** con buscador en vivo por nombre (filtra sin perder la selección de los ocultos), botones **`Todos`**, **`Ninguno`** y **`Solo pendientes`**, checkboxes con tamaño/origen, badge verde **`✓ lista`** si ya existe su `.txt` y botón **`Listo`** (`Esc` o clic afuera para cerrar).
-   - 1 video marcado usa `--target-video`, 2+ usan `--target-videos-file` temporal y todos procesan el lote completo; cambiar la **Carpeta salida** o terminar una corrida refresca los badges **`✓ lista`** sin pisar tu selección actual.
-3. **Tarjetas plegables y consola expandible:** tanto **`▾ 1. Entrada`** como **`▾ 2. Motor y salida`** se pueden plegar en cualquier momento (incluso durante una corrida) dejando un resumen compacto de 1 línea en la cabecera y cediendo todo el alto libre a **Consola en vivo**.
+2. **Desplegable multi-select flotante de videos y Drag & Drop:** elegí una **Carpeta**, un **Archivo `.zip`** o un **Video suelto** —o simplemente **arrastralo y soltalo sobre la ventana** (`WM_DROPFILES` nativo de Windows)— para habilitar el selector compacto **Videos** (p. ej. `15 / 15 videos seleccionados (15 ya listas)   ▾`) y el atajo rápido **`Solo pendientes`**.
+   - Al hacer clic en el desplegable se abre un **panel flotante** con buscador en vivo por nombre (filtra sin perder la selección de los ocultos), botones **`Todos`**, **`Ninguno`** y **`Solo pendientes`**, checkboxes con tamaño/origen, badge compacto con modelo y RTF si ya existe su transcripción (p. ej. **`✓ small · 0.07x`** o **`✓ turbo-q5_0 · 0.05x`** gracias a `.manifest.json`, o **`✓ lista`** para `.txt` previos), botón **`Abrir .txt`** en cada clase lista para abrirla al instante y botón **`Listo`** (`Esc` o clic afuera para cerrar).
+   - 1 video marcado usa `--target-video`, 2+ usan `--target-videos-file` temporal y todos procesan el lote completo; cambiar la **Carpeta salida** o terminar una corrida refresca los badges sin pisar tu selección actual.
+   - El checkbox **`Re-transcribir`** (`--force`) permite volver a procesar los videos seleccionados sobrescribiendo su `.txt` existente (anulando el `[SKIP]` habitual).
+3. **Tarjetas plegables, tooltips y consola expandible:** tanto **`▾ 1. Entrada`** como **`▾ 2. Motor y salida`** se pueden plegar en cualquier momento (incluso durante una corrida) dejando un resumen compacto de 1 línea en la cabecera y cediendo todo el alto libre a **Consola en vivo**.
    - El botón **`Compactar config`** / **`Expandir config`** pliega o despliega ambas tarjetas en un clic.
    - El checkbox **`Auto-plegar al iniciar`** (activado por defecto) compacta ambas tarjetas automáticamente al arrancar para maximizar la consola desde el primer segundo.
-4. Elegí el **Modo** (`CPU (i9-10850KF)` | `GPU AMD (Vulkan)` | `GPU NVIDIA (CUDA)`): al cambiar de modo se aplica automáticamente su preset recomendado y la lista de modelos compatible.
+   - Todos los parámetros técnicos clave (`beam_size`, `batch_size`, `cpu_threads`, `num_workers`, VAD, `best_of`, flags Vulkan, `Re-transcribir`, `Limpiar bucles ASR`, `Conservar audio`, `Índice 00_INDICE.md`) incluyen **tooltips explicativos** al pasar el cursor.
+4. **Persistencia automática (`config.json`):** al iniciar una corrida o cerrar la app, la GUI guarda automáticamente tu configuración, rutas, opciones y geometría de ventana en `config.json` (ignorado por Git en `.gitignore`). Si falta, está corrupto o alguna ruta guardada dejó de existir, vuelve de forma segura a los defaults; el botón **`Restaurar defaults`** resetea todos los valores en un clic.
+5. Elegí el **Modo** (`CPU (i9-10850KF)` | `GPU AMD (Vulkan)` | `GPU NVIDIA (CUDA)`): al cambiar de modo se aplica automáticamente su preset recomendado, la lista de modelos compatible y los presets filtrados exclusivamente para ese modo.
    - **Presets CPU (`faster-whisper`):**
      - `i9-10850KF Turbo (Recomendado)`: `cpu`, `int8`, `small`, `10` hilos, `beam_size=1`, `batch_size=8`, VAD `500/250 ms`, sin contexto previo.
      - `i9-10850KF Rápido (Base)`: igual a Turbo pero con modelo `base` y `batch_size=8`.
@@ -46,13 +49,18 @@ Podés compilar el ejecutable liviano (~52 KB, usando `csc.exe` integrado en Win
      - `GPU AMD RX 5600 XT Estable (Safe Mode)`: `large-v3-turbo-q5_0`, `-nfa`, `COOPMAT=0` y **`GGML_VK_DISABLE_F16=1`** (FP32).
    - **Preset GPU NVIDIA:**
      - `GPU NVIDIA (CUDA)`: `faster-whisper`, `cuda`, `float16`, `large-v3-turbo`, `beam_size=5`.
-5. En modo **`GPU AMD (Vulkan)`**, el panel muestra la fila compacta de **estado en vivo** (`Vulkan DLL`, `whisper-cli+Vulkan`, `Modelo ggml`, `Silero VAD`), el sub-toggle **`▸ Opciones Vulkan`** (colapsado automáticamente cuando todo está listo y desplegado si falta algún requisito, con rutas de `whisper-cli.exe`/`ggml`/`Silero VAD`, `best_of` y flags Vulkan), **`Refrescar`** y el botón **"Preparar GPU AMD (Auto-setup)"**, que ejecuta `setup_gpu_vulkan.ps1` viendo todo el progreso en la consola integrada.
-6. Abrí **Contexto (Electrónica)** para ver, editar o limpiar el `initial_prompt` y la nota ASR del `.txt` (viene pre-cargada para Electrónica Aplicada).
-7. **Aviso visual de salida, Detener/reanudar y logs persistentes:**
+6. En modo **`GPU AMD (Vulkan)`**, el panel muestra la fila compacta de **estado en vivo** (`Vulkan DLL`, `whisper-cli+Vulkan`, `Modelo ggml`, `Silero VAD`), el sub-toggle **`▸ Opciones Vulkan`** (colapsado automáticamente cuando todo está listo y desplegado si falta algún requisito, con rutas de `whisper-cli.exe`/`ggml`/`Silero VAD`, `best_of` y flags Vulkan), **`Refrescar`** y el botón **"Preparar GPU AMD (Auto-setup)"**, que ejecuta `setup_gpu_vulkan.ps1` viendo todo el progreso en la consola integrada.
+7. Abrí **Contexto (Electrónica)** para ver, editar o limpiar el `initial_prompt` y la nota ASR del `.txt` (viene pre-cargada para Electrónica Aplicada). En las opciones de salida también podés activar o desactivar **`Limpiar bucles ASR`** (`--clean-asr-loops`, activo por defecto) e **`Índice 00_INDICE.md`** (`--write-index`, activo por defecto).
+8. **Notificaciones al terminar, aviso visual de salida, Detener/reanudar y logs persistentes:**
+   - El toggle **`Avisar al terminar`** (en la cabecera de **Consola en vivo**, activo por defecto) reproduce un sonido nativo de Windows (`winsound`) y dispara una notificación toast en segundo plano con el resumen del lote (`OK / Skip / Errores` y tiempo total) al finalizar una transcripción (se omite si la detuviste manualmente o durante el setup de GPU).
    - Al finalizar una transcripción con clases listas, el botón **`Abrir carpeta`** se resalta con un borde verde pulsante sutil (y si `2. Motor y salida` está plegada, la señal también se refleja en `▸ 2. Motor y salida` hasta desplegarla). El resaltado se apaga automáticamente al abrir la carpeta, cambiar la carpeta de salida o iniciar otra corrida.
    - Al pulsar **Detener** (o cerrar la ventana confirmando), la GUI solicita primero un volcado de backtrace (`faulthandler`) al archivo de log y luego finaliza limpiamente el árbol de procesos (`ffmpeg` / `whisper-cli` / setup). Todos los `.txt` ya terminados quedan intactos y se saltean automáticamente con `[SKIP]` al reanudar.
    - Cada corrida guarda un log persistente con timestamps, heartbeat cada `15 s` y watchdog automático en `salida_clases/logs/` (accesible en un clic desde el botón **Abrir logs** arriba de la consola).
    - Al terminar, el indicador junto a **Consola en vivo** conserva el tiempo total de la corrida (`● Listo · HH:MM:SS`, `● Detenido · HH:MM:SS` o `● Error · HH:MM:SS`) hasta iniciar la siguiente.
+
+### Capturas de pantalla
+
+La carpeta `docs/screenshots/` está preparada para guardar capturas de la interfaz (por ejemplo `gui_principal.png`, `selector_videos.png` y `panel_vulkan.png`). Cuando agregues tus capturas `.png` en `docs/screenshots/`, podés enlazarlas directamente en esta sección.
 
 ## Modo CPU (`faster-whisper` batched) vs. Modo GPU AMD (`whisper.cpp` Vulkan)
 
@@ -130,7 +138,20 @@ Usá **`.\transcribir.cmd`** directamente desde PowerShell o CMD (auto-crea `.ve
 
 # Selección múltiple desde CLI usando un archivo UTF-8 (un basename exacto por línea; ignora vacías y #)
 .\.venv\Scripts\python.exe main.py .\clases_drive.zip --target-videos-file .\seleccion.txt
+
+# Re-transcribir aunque ya exista el .txt (--force / --overwrite)
+.\.venv\Scripts\python.exe main.py .\clases_drive.zip --target-video "Clase 01 - Introduccion.mp4" --force
+
+# Desactivar post-filtro de bucles ASR o índice 00_INDICE.md si preferís la salida cruda
+.\.venv\Scripts\python.exe main.py .\clases_drive.zip --no-clean-asr-loops --no-write-index
 ```
+
+## Salida optimizada para NotebookLM (`.manifest.json`, limpieza ASR y `00_INDICE.md`)
+
+- **Transcripciones limpias (`salida_clases/transcripts/<clase>.txt`):** texto con encabezado, nota de contexto opcional y timestamps `[HH:MM:SS]` en modo `block` o `line`, sin metadatos ruidosos.
+- **Limpieza opcional de bucles ASR (`--clean-asr-loops` / `--no-clean-asr-loops`, activo por defecto):** `src/asr_cleanup.py` recorta rachas degeneradas de un mismo carácter (ej. `MMMMMM...`) y frases repetidas en bucle (ej. `No, no, no...` x20), preservando siglas, fórmulas y unidades técnicas (`Vbe`, `MOSFET`, `kHz`, `mA`, `dB`, `LM741`, etc.).
+- **Manifiesto por clase (`salida_clases/.manifest.json`):** metadatos atómicos por cada clase procesada (motor, modelo, `beam_size`, `batch_size`, `best_of`, duración, tiempos de extracción/motor, `rtf_total`, `rtf_motor`, segmentos, idioma y fecha). Permite que la GUI muestre badges como `✓ small · 0.07x` sin ensuciar los `.txt`.
+- **Índice de clases (`salida_clases/transcripts/00_INDICE.md`, `--write-index` / `--no-write-index`, activo por defecto):** tabla Markdown ordenada con cada clase procesada, duración, modelo, motor, RTF y fecha, ideal para subir como fuente índice en NotebookLM.
 
 ### Variables de entorno opcionales (`transcribir.cmd` / `transcribir.ps1` / `transcribir.sh`)
 
@@ -166,16 +187,46 @@ Variables soportadas: `TRANSCRIBE_ENGINE`, `TRANSCRIBE_DEVICE`, `TRANSCRIBE_COMP
 2. **Python 3.10+:** `.venv` y `requirements.txt` se instalan solos la primera vez al abrir `transcribir_gui.cmd` o `transcribir.cmd`.
 3. **(Solo para GPU AMD Vulkan):** driver **AMD Adrenalin** (`vulkan-1.dll`) y **VC++ 2015–2022 Redistributable x64** (`winget install -e --id Microsoft.VCRedist.2015+.x64`).
 
+## Desarrollo, pruebas y CI
+
+El archivo `requirements.txt` mantiene únicamente las dependencias de runtime livianas (`faster-whisper`, `av`, `customtkinter`). Las herramientas de desarrollo (`pytest`, `ruff`) están configuradas en `pyproject.toml` de forma opcional, y la suite oficial corre directamente con `unittest` de la biblioteca estándar (offline, usando mocks, sin descargar modelos ni requerir FFmpeg):
+
+```powershell
+# Ejecutar toda la suite de pruebas (sin dependencias extra)
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+
+# Alternativa con pytest (si está instalado en tu entorno)
+.\.venv\Scripts\python.exe -m pytest
+
+# Lint opcional con ruff (configurado en pyproject.toml)
+ruff check .
+
+# Compilar todos los módulos Python
+.\.venv\Scripts\python.exe -m py_compile main.py gui.py src\*.py ui\*.py tests\*.py
+```
+
+En GitHub Actions, `.github/workflows/ci.yml` ejecuta automáticamente en `windows-latest` (`push` y `pull_request` sobre `main`) la compilación `py_compile`, la validación AST de todos los scripts `.ps1`, la compilación de verificación del launcher nativo y toda la suite `unittest`.
+
 ## Estructura del proyecto
 
 - `build_exe.ps1` / `launcher/TranscriptorLauncher.cs`: compilan el ejecutable liviano `TranscriptorClases.exe` vía `csc.exe` con icono embebido y opción `-CreateDesktopShortcut`.
 - `scripts/generate_icon.ps1` / `assets/app_icon.ico`: generador e icono multi-resolución (`16, 32, 48, 64, 256` px) usado por la ventana GUI (`AppUserModelID`) y por el launcher `.exe`.
-- `transcribir_gui.cmd` / `gui.py`: lanzador de doble clic e interfaz gráfica (CustomTkinter) con tarjetas plegables (`Compactar config`, `Auto-plegar al iniciar`), desplegable multi-select flotante de videos con buscador y badges `✓ lista`, selector **Modo CPU / GPU AMD Vulkan / GPU NVIDIA**, presets, panel Vulkan compacto con sub-toggle **`Opciones Vulkan`** y botón **Preparar GPU AMD (Auto-setup)**, panel de contexto Electrónica Aplicada, resaltado verde de `Abrir carpeta`, progreso en vivo y mini terminal siempre visible.
+- `transcribir_gui.cmd` / `gui.py`: lanzador de doble clic y entrypoint fino que re-exporta la API pública de `ui/` y lanza la aplicación.
+- `ui/`: interfaz gráfica modular en CustomTkinter:
+  - `ui/app.py`: `TranscriberApp`, `RunConfig`, presets filtrados por modo, tarjetas plegables, panel Vulkan compacto, protocolo `--gui-events`, Drag & Drop, notificaciones y mini terminal.
+  - `ui/video_picker.py`: desplegable multi-select flotante con buscador, botones `Todos` / `Ninguno` / `Solo pendientes`, badges de `.manifest.json` y botón `Abrir .txt`.
+  - `ui/config_store.py`: carga/guardado atómico y tolerante a fallos de `config.json` (ignorado en Git).
+  - `ui/widgets.py`: helpers visuales (`HoverTooltip`, `WindowsFileDropTarget` vía `WM_DROPFILES`, atenuación de controles).
+  - `ui/notifications.py`: sonido nativo (`winsound`) y notificación toast de Windows en segundo plano.
 - `setup_gpu_vulkan.ps1`: instalador automático e idempotente de `whisper-cli.exe` + DLLs Vulkan, modelo `ggml-*.bin` y Silero VAD v6.2.0.
 - `transcribir.cmd` / `transcribir.ps1` / `transcribir.sh`: lanzadores de consola con auto-setup de `.venv`.
-- `main.py`: CLI con `argparse`, `--target-video` / `--target-videos-file`, protocolo `--gui-events`, motores `faster-whisper` y `whisper-cpp-vulkan`, batching, contexto ASR, RTF/ETA y reanudación `[SKIP]`.
-- `src/extractor.py`: extracción a Opus o WAV 16 kHz mono desde `.zip` (`pipe:0` + fallback temporal con normalización de `\`) o videos sueltos.
-- `src/transcriber.py`: `faster-whisper` (secuencial y `BatchedInferencePipeline`), constantes de Electrónica Aplicada y formateo `.txt` / `.srt`.
-- `src/whisper_cpp_backend.py`: backend GPU AMD Vulkan (`whisper-cli.exe`), validación `*.en.bin`, `-bo`, `-sns`, `--vad`, `GGML_VK_DISABLE_F16`, diagnóstico `0xC0000135` y `get_vulkan_setup_status`.
-- `src/run_logger.py`: logger persistente por corrida, heartbeat periódico, watchdog `faulthandler` (con señal `.dump_req` / `.dump_done` compatible con Windows) y lector de pipes `read1(4096)`.
-- `requirements.txt`: `faster-whisper>=1.1.0`, `av>=11,<19`, `customtkinter>=5.2.2`.
+- `main.py`: CLI con `argparse`, `--target-video` / `--target-videos-file`, `--force`, `--clean-asr-loops`, `--write-index`, protocolo `--gui-events`, motores `faster-whisper` y `whisper-cpp-vulkan`, batching, contexto ASR, RTF/ETA y reanudación `[SKIP]`.
+- `src/`: núcleo de procesamiento:
+  - `src/extractor.py`: extracción a Opus o WAV 16 kHz mono desde `.zip` (`pipe:0` + fallback temporal con normalización de `\`) o videos sueltos.
+  - `src/transcriber.py`: `faster-whisper` (secuencial y `BatchedInferencePipeline`), constantes de Electrónica Aplicada y formateo `.txt` / `.srt`.
+  - `src/whisper_cpp_backend.py`: backend GPU AMD Vulkan (`whisper-cli.exe`), validación `*.en.bin`, `-bo`, `-sns`, `--vad`, `GGML_VK_DISABLE_F16`, diagnóstico `0xC0000135` y `get_vulkan_setup_status`.
+  - `src/manifest.py`: persistencia atómica de `.manifest.json`, badges compactos y generador de `transcripts/00_INDICE.md`.
+  - `src/asr_cleanup.py`: post-filtro opcional para eliminar bucles degenerados de ASR sin tocar terminología técnica.
+  - `src/run_logger.py`: logger persistente por corrida, heartbeat periódico, watchdog `faulthandler` (con señal `.dump_req` / `.dump_done` compatible con Windows) y lector de pipes `read1(4096)`.
+- `tests/`: suite de tests unitarios (`unittest` / `pytest`) cubriendo extractor, backend Vulkan, logger, configuración persistente, manifiesto/`--force`, limpieza ASR/`00_INDICE.md` y UX de la GUI.
+- `pyproject.toml`, `.github/workflows/ci.yml`, `LICENSE` (MIT) y `requirements.txt` (`faster-whisper>=1.1.0`, `av>=11,<19`, `customtkinter>=5.2.2`).

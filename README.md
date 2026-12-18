@@ -11,8 +11,13 @@ La forma más cómoda de usar el proyecto es con la aplicación de escritorio en
 1. Hacé doble clic en **`transcribir_gui.cmd`** (o ejecutá `.\transcribir_gui.cmd` desde PowerShell/CMD).
    - La primera vez, si falta `.venv` o todavía no está instalado `customtkinter`, el lanzador instala `requirements.txt` automáticamente en consola y luego abre la app.
    - En las aperturas siguientes se abre directo con `pythonw.exe`, sin dejar ninguna ventana negra detrás.
-2. Elegí una **Carpeta**, un **Archivo `.zip`** o un **Video suelto**: el desplegable **Video** se llena automáticamente con `"Todos los videos (lote completo)"` y cada archivo encontrado para transcribir 1 solo video sin tipear nombres ni tildes.
-3. Elegí el **Modo** (`CPU (i9-10850KF)` | `GPU AMD (Vulkan)` | `GPU NVIDIA (CUDA)`): al cambiar de modo se aplica automáticamente su preset recomendado y la lista de modelos compatible.
+2. **Selector de entrada con checklist múltiple:** elegí una **Carpeta**, un **Archivo `.zip`** o un **Video suelto** para listar automáticamente todos los videos encontrados con checkboxes (marcados por defecto), tamaño y badge verde **`✓ lista`** si ya existe su `.txt` en la carpeta de salida.
+   - Usá los botones **`Todos`**, **`Ninguno`** o **`Solo pendientes`** para elegir un subconjunto exacto sin tipear nombres ni tildes (1 video usa `--target-video`, varios usan `--target-videos-file` temporal y todos procesan el lote completo).
+   - Cambiar la **Carpeta salida** o terminar una corrida refresca los badges **`✓ lista`** sin pisar tu selección actual.
+3. **Tarjetas plegables y consola expandible:** tanto **`▾ 1. Entrada`** como **`▾ 2. Motor y salida`** se pueden plegar en cualquier momento (incluso durante una corrida) dejando un resumen compacto de 1 línea en la cabecera y cediendo todo el alto libre a **Consola en vivo**.
+   - El botón **`Compactar config`** / **`Expandir config`** pliega o despliega ambas tarjetas en un clic.
+   - El checkbox **`Auto-plegar al iniciar`** (activado por defecto) compacta ambas tarjetas automáticamente al arrancar para maximizar la consola desde el primer segundo.
+4. Elegí el **Modo** (`CPU (i9-10850KF)` | `GPU AMD (Vulkan)` | `GPU NVIDIA (CUDA)`): al cambiar de modo se aplica automáticamente su preset recomendado y la lista de modelos compatible.
    - **Presets CPU (`faster-whisper`):**
      - `i9-10850KF Turbo (Recomendado)`: `cpu`, `int8`, `small`, `10` hilos, `beam_size=1`, `batch_size=8`, VAD `500/250 ms`, sin contexto previo.
      - `i9-10850KF Rápido (Base)`: igual a Turbo pero con modelo `base` y `batch_size=8`.
@@ -24,9 +29,10 @@ La forma más cómoda de usar el proyecto es con la aplicación de escritorio en
      - `GPU AMD RX 5600 XT Estable (Safe Mode)`: `large-v3-turbo-q5_0`, `-nfa`, `COOPMAT=0` y **`GGML_VK_DISABLE_F16=1`** (FP32).
    - **Preset GPU NVIDIA:**
      - `GPU NVIDIA (CUDA)`: `faster-whisper`, `cuda`, `float16`, `large-v3-turbo`, `beam_size=5`.
-4. En modo **`GPU AMD (Vulkan)`**, el panel muestra el **estado en vivo** (`Vulkan DLL`, `whisper-cli+Vulkan`, `Modelo ggml`, `Silero VAD`) y el botón **"Preparar GPU AMD (Auto-setup)"**, que ejecuta `setup_gpu_vulkan.ps1` viendo todo el progreso en la consola integrada.
-5. Abrí **Contexto (Electrónica)** para ver, editar o limpiar el `initial_prompt` y la nota ASR del `.txt` (viene pre-cargada para Electrónica Aplicada).
-6. **Detener, reanudar y logs persistentes:**
+5. En modo **`GPU AMD (Vulkan)`**, el panel muestra el **estado en vivo** (`Vulkan DLL`, `whisper-cli+Vulkan`, `Modelo ggml`, `Silero VAD`) y el botón **"Preparar GPU AMD (Auto-setup)"**, que ejecuta `setup_gpu_vulkan.ps1` viendo todo el progreso en la consola integrada.
+6. Abrí **Contexto (Electrónica)** para ver, editar o limpiar el `initial_prompt` y la nota ASR del `.txt` (viene pre-cargada para Electrónica Aplicada).
+7. **Aviso visual de salida, Detener/reanudar y logs persistentes:**
+   - Al finalizar una transcripción con clases listas, el botón **`Abrir carpeta`** se resalta con un borde verde pulsante sutil (y si `2. Motor y salida` está plegada, la señal también se refleja en `▸ 2. Motor y salida` hasta desplegarla). El resaltado se apaga automáticamente al abrir la carpeta, cambiar la carpeta de salida o iniciar otra corrida.
    - Al pulsar **Detener** (o cerrar la ventana confirmando), la GUI solicita primero un volcado de backtrace (`faulthandler`) al archivo de log y luego finaliza limpiamente el árbol de procesos (`ffmpeg` / `whisper-cli` / setup). Todos los `.txt` ya terminados quedan intactos y se saltean automáticamente con `[SKIP]` al reanudar.
    - Cada corrida guarda un log persistente con timestamps, heartbeat cada `15 s` y watchdog automático en `salida_clases/logs/` (accesible en un clic desde el botón **Abrir logs** arriba de la consola).
    - Al terminar, el indicador junto a **Consola en vivo** conserva el tiempo total de la corrida (`● Listo · HH:MM:SS`, `● Detenido · HH:MM:SS` o `● Error · HH:MM:SS`) hasta iniciar la siguiente.
@@ -104,6 +110,9 @@ Usá **`.\transcribir.cmd`** directamente desde PowerShell o CMD (auto-crea `.ve
 # Video suelto o carpeta mixta
 .\transcribir.cmd .\Clase_01.mp4
 .\transcribir.cmd .\carpeta_con_clases\
+
+# Selección múltiple desde CLI usando un archivo UTF-8 (un basename exacto por línea; ignora vacías y #)
+.\.venv\Scripts\python.exe main.py .\clases_drive.zip --target-videos-file .\seleccion.txt
 ```
 
 ### Variables de entorno opcionales (`transcribir.cmd` / `transcribir.ps1` / `transcribir.sh`)
@@ -142,10 +151,10 @@ Variables soportadas: `TRANSCRIBE_ENGINE`, `TRANSCRIBE_DEVICE`, `TRANSCRIBE_COMP
 
 ## Estructura del proyecto
 
-- `transcribir_gui.cmd` / `gui.py`: lanzador de doble clic e interfaz gráfica (CustomTkinter) con selector **Modo CPU / GPU AMD Vulkan / GPU NVIDIA**, presets, botón **Preparar GPU AMD (Auto-setup)**, panel de contexto Electrónica Aplicada, progreso en vivo y mini terminal.
+- `transcribir_gui.cmd` / `gui.py`: lanzador de doble clic e interfaz gráfica (CustomTkinter) con tarjetas plegables (`Compactar config`, `Auto-plegar al iniciar`), checklist múltiple de videos con badges `✓ lista`, selector **Modo CPU / GPU AMD Vulkan / GPU NVIDIA**, presets, botón **Preparar GPU AMD (Auto-setup)**, panel de contexto Electrónica Aplicada, resaltado verde de `Abrir carpeta`, progreso en vivo y mini terminal.
 - `setup_gpu_vulkan.ps1`: instalador automático e idempotente de `whisper-cli.exe` + DLLs Vulkan, modelo `ggml-*.bin` y Silero VAD v6.2.0.
 - `transcribir.cmd` / `transcribir.ps1` / `transcribir.sh`: lanzadores de consola con auto-setup de `.venv`.
-- `main.py`: CLI con `argparse`, protocolo `--gui-events`, motores `faster-whisper` y `whisper-cpp-vulkan`, batching, contexto ASR, RTF/ETA y reanudación `[SKIP]`.
+- `main.py`: CLI con `argparse`, `--target-video` / `--target-videos-file`, protocolo `--gui-events`, motores `faster-whisper` y `whisper-cpp-vulkan`, batching, contexto ASR, RTF/ETA y reanudación `[SKIP]`.
 - `src/extractor.py`: extracción a Opus o WAV 16 kHz mono desde `.zip` (`pipe:0` + fallback temporal con normalización de `\`) o videos sueltos.
 - `src/transcriber.py`: `faster-whisper` (secuencial y `BatchedInferencePipeline`), constantes de Electrónica Aplicada y formateo `.txt` / `.srt`.
 - `src/whisper_cpp_backend.py`: backend GPU AMD Vulkan (`whisper-cli.exe`), validación `*.en.bin`, `-bo`, `-sns`, `--vad`, `GGML_VK_DISABLE_F16`, diagnóstico `0xC0000135` y `get_vulkan_setup_status`.

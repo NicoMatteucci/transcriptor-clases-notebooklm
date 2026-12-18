@@ -393,10 +393,22 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--target-videos-file",
+        type=Path,
+        default=None,
+        help=(
+            "Archivo UTF-8 con una lista de nombres exactos de video (un basename por línea; "
+            "ignora líneas vacías y comentarios con #). Compatible con --target-video y --limit."
+        ),
+    )
+    parser.add_argument(
         "--limit",
         type=_positive_int,
         default=None,
-        help="Recorte posicional: procesar como máximo N clases nuevas (compatible con --target-video).",
+        help=(
+            "Recorte posicional: procesar como máximo N clases nuevas "
+            "(compatible con --target-video y --target-videos-file)."
+        ),
     )
     parser.add_argument(
         "--gui-events",
@@ -477,13 +489,53 @@ def collect_input_sources(inputs: list[Path]) -> list[tuple[Path, SourceKind]]:
     return sources
 
 
+def load_target_videos_file(path: Path) -> list[str]:
+    """Lee un archivo UTF-8 con un basename exacto por línea (ignora vacías y comentarios #)."""
+    resolved = path.expanduser()
+    if not resolved.is_file():
+        raise FileNotFoundError(
+            f"No se encontró el archivo indicado en --target-videos-file: {resolved}"
+        )
+
+    raw_text = resolved.read_text(encoding="utf-8-sig")
+    targets: list[str] = []
+    seen: set[str] = set()
+    for raw_line in raw_text.splitlines():
+        cleaned = raw_line.strip()
+        if not cleaned or cleaned.startswith("#"):
+            continue
+        if cleaned not in seen:
+            seen.add(cleaned)
+            targets.append(cleaned)
+
+    if not targets:
+        raise ValueError(
+            f"El archivo '{resolved}' indicado en --target-videos-file no contiene "
+            "ningún nombre de video válido."
+        )
+    return targets
+
+
+def filter_scheduled_by_targets(
+    scheduled: list[ScheduledJob],
+    target_basenames: set[str],
+) -> list[ScheduledJob]:
+    """Filtra las entradas programadas cuyos basenames estén en target_basenames."""
+    cleaned_targets = {name.strip() for name in target_basenames if name.strip()}
+    if not cleaned_targets:
+        return []
+    return [job for job in scheduled if job.entry.basename in cleaned_targets]
+
+
 def filter_scheduled_by_target(
     scheduled: list[ScheduledJob],
     target_video: str,
 ) -> list[ScheduledJob]:
     """Filtra las entradas programadas por coincidencia exacta del basename."""
     cleaned = target_video.strip()
-    return [job for job in scheduled if job.entry.basename == cleaned]
+    if not cleaned:
+        return []
+    return filter_scheduled_by_targets(scheduled, {cleaned})
 
 
 def _is_transcript_ready(transcript_path: Path) -> bool:
@@ -664,6 +716,25 @@ def _run_pipeline(
             emit_gui_event(gui_events, "fatal_error", error=msg)
             return 1
 
+    target_videos_from_file: list[str] = []
+    if args.target_videos_file is not None:
+        try:
+            target_videos_from_file = load_target_videos_file(args.target_videos_file)
+        except (FileNotFoundError, ValueError, OSError) as exc:
+            _out(f"[ERROR] {exc}", err=True)
+            emit_gui_event(gui_events, "fatal_error", error=str(exc))
+            return 1
+
+    requested_targets_ordered: list[str] = []
+    target_basenames: set[str] = set()
+    if target_video is not None:
+        requested_targets_ordered.append(target_video)
+        target_basenames.add(target_video)
+    for name in target_videos_from_file:
+        if name not in target_basenames:
+            requested_targets_ordered.append(name)
+            target_basenames.add(name)
+
     engine: EngineKind = args.engine
     effective_cpu_threads = (
         args.cpu_threads
@@ -806,6 +877,11 @@ def _run_pipeline(
     )
     if target_video is not None:
         extra_flags += f" | Video objetivo: {target_video}"
+    if args.target_videos_file is not None:
+        extra_flags += (
+            f" | Lista objetivos: {args.target_videos_file} "
+            f"({len(target_videos_from_file)} video(s))"
+        )
     if args.limit is not None:
         extra_flags += f" | Límite: {args.limit} clase(s)"
     _out(extra_flags)
@@ -870,16 +946,23 @@ def _run_pipeline(
             )
         )
 
-    if target_video is not None:
-        matched = filter_scheduled_by_target(scheduled, target_video)
+    if target_basenames:
+        original_total = len(scheduled)
+        matched = filter_scheduled_by_targets(scheduled, target_basenames)
         if not matched:
             available = [job.entry.basename for job in scheduled]
             preview_limit = 30
-            _out(
-                f"[ERROR] No se encontró ningún video con nombre exacto "
-                f"'{target_video}' en las entradas indicadas.",
-                err=True,
-            )
+            if len(requested_targets_ordered) == 1:
+                not_found_msg = (
+                    f"No se encontró ningún video con nombre exacto "
+                    f"'{requested_targets_ordered[0]}' en las entradas indicadas."
+                )
+            else:
+                not_found_msg = (
+                    f"Ninguno de los {len(requested_targets_ordered)} video(s) solicitados "
+                    "coincidió exactamente con los videos disponibles en las entradas indicadas."
+                )
+            _out(f"[ERROR] {not_found_msg}", err=True)
             _out("Videos disponibles (basename exacto):", err=True)
             for name in available[:preview_limit]:
                 _out(f"  - {name}", err=True)
@@ -888,17 +971,20 @@ def _run_pipeline(
                     f"  ... y {len(available) - preview_limit} video(s) más.",
                     err=True,
                 )
-            emit_gui_event(
-                gui_events,
-                "fatal_error",
-                error=f"No se encontró el video exacto '{target_video}'.",
-            )
+            emit_gui_event(gui_events, "fatal_error", error=not_found_msg)
             return 1
+
+        matched_basenames = {job.entry.basename for job in matched}
+        missing = [name for name in requested_targets_ordered if name not in matched_basenames]
+        if missing:
+            _out(
+                f"[WARN] No se encontraron {len(missing)} video(s) de la selección solicitada "
+                f"(se continúa con los coincidentes): {', '.join(missing)}",
+                prefix="WARN",
+            )
+
         scheduled = matched
-        _out(
-            f"[FILTRO] --target-video '{target_video}': "
-            f"{len(scheduled)} coincidencia(s) seleccionada(s)."
-        )
+        _out(f"[FILTRO] {len(scheduled)} de {original_total} video(s) seleccionados")
 
     transcriber: WhisperTranscriber | WhisperCppTranscriber | None = None
     total = len(scheduled)

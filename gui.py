@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import codecs
-from dataclasses import dataclass, replace
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import queue
 import shlex
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from tkinter import filedialog, messagebox
@@ -50,8 +52,6 @@ from src.whisper_cpp_backend import (
     get_vulkan_setup_status,
 )
 
-ALL_VIDEOS_OPTION = "Todos los videos (lote completo)"
-
 MODE_CPU = "CPU (i9-10850KF)"
 MODE_AMD_VULKAN = "GPU AMD (Vulkan)"
 MODE_NVIDIA_CUDA = "GPU NVIDIA (CUDA)"
@@ -69,6 +69,15 @@ DEFAULT_PRESET_BY_MODE: dict[str, str] = {
 
 SPINNER_FRAMES: tuple[str, ...] = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
 DIMMED_OPTION_COLOR = "#334155"
+OUTPUT_HIGHLIGHT_BORDER_COLORS: tuple[str, ...] = (
+    "#22c55e",
+    "#16a34a",
+    "#15803d",
+    "#16a34a",
+)
+OUTPUT_HIGHLIGHT_FG_COLOR = "#1b3a2b"
+OUTPUT_HIGHLIGHT_HOVER_COLOR = "#22543d"
+OUTPUT_HIGHLIGHT_PULSE_MS = 400
 
 MODEL_CHOICES: list[str] = ["small", "base", "medium", "large-v3-turbo", "large-v3"]
 FASTER_WHISPER_MODEL_CHOICES: list[str] = MODEL_CHOICES
@@ -299,6 +308,7 @@ class RunConfig:
     input_path: Path
     output_dir: Path
     target_video: str | None = None
+    target_videos_file: Path | None = None
     engine: str = "faster-whisper"
     model: str = "small"
     device: str = "cpu"
@@ -332,6 +342,17 @@ class RunConfig:
 
 
 @dataclass(frozen=True)
+class DetectedVideoItem:
+    """Metadata de un video detectado al inspeccionar una entrada."""
+
+    basename: str
+    display_name: str
+    safe_name: str
+    source_name: str
+    file_size: int
+
+
+@dataclass(frozen=True)
 class InputInspectionResult:
     """Resumen de videos descubiertos al inspeccionar una entrada."""
 
@@ -341,10 +362,11 @@ class InputInspectionResult:
     video_basenames: list[str]
     total_bytes: int
     warnings: list[str]
+    items: list[DetectedVideoItem] = field(default_factory=list)
 
     @property
     def video_count(self) -> int:
-        return len(self.video_basenames)
+        return len(self.items) if self.items else len(self.video_basenames)
 
     def format_summary(self) -> str:
         parts: list[str] = []
@@ -368,6 +390,88 @@ def _format_bytes(num_bytes: int) -> str:
             return f"{size:.1f} {unit}"
         size /= 1024.0
     return f"{num_bytes} B"
+
+
+def _truncate_middle(text: str, max_len: int) -> str:
+    """Acorta nombres largos conservando inicio y final (ej. drive-download-...-002.zip)."""
+    if len(text) <= max_len or max_len < 7:
+        return text
+    avail = max_len - 3
+    head = (avail + 1) // 2
+    tail = avail // 2
+    return f"{text[:head]}...{text[-tail:]}"
+
+
+def get_ready_basenames(
+    items: Sequence[DetectedVideoItem],
+    output_dir: Path,
+) -> set[str]:
+    """Devuelve los basenames cuyo <output_dir>/transcripts/<safe_name>.txt ya existe y pesa > 0."""
+    transcripts_dir = output_dir / "transcripts"
+    ready: set[str] = set()
+    for item in items:
+        txt_path = transcripts_dir / f"{item.safe_name}.txt"
+        try:
+            if txt_path.is_file() and txt_path.stat().st_size > 0:
+                ready.add(item.basename)
+        except OSError:
+            continue
+    return ready
+
+
+def format_collapsed_input_summary(
+    input_path: str | Path,
+    items: Sequence[DetectedVideoItem],
+    selected_basenames: set[str] | Sequence[str],
+) -> str:
+    """Genera un resumen compacto de 1 línea para la cabecera de '1. Entrada'."""
+    raw = str(input_path).strip()
+    if not raw:
+        return "Sin entrada seleccionada"
+
+    src_name = Path(raw).name or raw
+    short_src = _truncate_middle(src_name, 30)
+    total = len(items)
+    if total == 0:
+        return f"{short_src} · sin videos detectados"
+
+    selected_set = set(selected_basenames)
+    selected_items = [item for item in items if item.basename in selected_set]
+    sel_count = len(selected_items)
+    if sel_count == 1:
+        short_title = _truncate_middle(selected_items[0].display_name, 26)
+        return f"{short_src} · 1/{total}: {short_title}"
+    return f"{short_src} · {sel_count}/{total} videos"
+
+
+def format_collapsed_engine_summary(
+    mode: str,
+    engine: str,
+    model: str,
+    batch_size: int | str,
+    beam_size: int | str,
+    best_of: int | str,
+    output_dir: str | Path,
+) -> str:
+    """Genera un resumen compacto de 1 línea para la cabecera de '2. Motor y salida'."""
+    model_txt = model.strip() or "—"
+    out_raw = str(output_dir).strip() or "salida_clases"
+    out_name = Path(out_raw).name or out_raw
+    out_short = _truncate_middle(out_name, 24)
+    beam_txt = str(beam_size).strip() or "1"
+    batch_txt = str(batch_size).strip() or "0"
+    bo_txt = str(best_of).strip() or "1"
+
+    if engine == "whisper-cpp-vulkan" or mode == MODE_AMD_VULKAN:
+        return f"GPU AMD Vulkan · {model_txt} · bs {beam_txt} · bo {bo_txt} · {out_short}"
+
+    prefix = "GPU CUDA" if mode == MODE_NVIDIA_CUDA else "CPU"
+    parts = [prefix, model_txt]
+    if batch_txt not in ("0", "1"):
+        parts.append(f"batch {batch_txt}")
+    parts.append(f"beam {beam_txt}")
+    parts.append(out_short)
+    return " · ".join(parts)
 
 
 def parse_gui_event(line: str) -> dict[str, Any] | None:
@@ -437,6 +541,8 @@ def build_cli_command(
     ]
     if config.target_video:
         cmd.extend(["--target-video", config.target_video])
+    if config.target_videos_file is not None:
+        cmd.extend(["--target-videos-file", str(config.target_videos_file)])
     if config.no_condition_on_previous_text:
         cmd.append("--no-condition-on-previous-text")
 
@@ -497,14 +603,36 @@ def build_cli_command(
 
 
 def inspect_input_path(path: Path) -> InputInspectionResult:
-    """Inspecciona una carpeta, .zip o video suelto y devuelve los basenames disponibles."""
+    """Inspecciona una carpeta, .zip o video suelto y devuelve metadata de los videos."""
     sources = collect_input_sources([path])
     zip_count = 0
     standalone_count = 0
     basenames: list[str] = []
+    items: list[DetectedVideoItem] = []
     seen_basenames: set[str] = set()
+    used_output_names: dict[str, int] = {}
     total_bytes = 0
     warnings: list[str] = []
+
+    def _register_entry(src_name: str, entry: Any) -> None:
+        nonlocal total_bytes
+        key = entry.safe_name.casefold()
+        count = used_output_names.get(key, 0) + 1
+        used_output_names[key] = count
+        output_stem = entry.safe_name if count == 1 else f"{entry.safe_name}_{count}"
+        total_bytes += entry.file_size
+        if entry.basename not in seen_basenames:
+            seen_basenames.add(entry.basename)
+            basenames.append(entry.basename)
+            items.append(
+                DetectedVideoItem(
+                    basename=entry.basename,
+                    display_name=entry.display_name,
+                    safe_name=output_stem,
+                    source_name=src_name,
+                    file_size=entry.file_size,
+                )
+            )
 
     for src_path, kind in sources:
         if kind == "zip":
@@ -515,10 +643,7 @@ def inspect_input_path(path: Path) -> InputInspectionResult:
                 warnings.append(f"No se pudo leer '{src_path.name}': {exc}")
                 continue
             for entry in videos:
-                total_bytes += entry.file_size
-                if entry.basename not in seen_basenames:
-                    seen_basenames.add(entry.basename)
-                    basenames.append(entry.basename)
+                _register_entry(src_path.name, entry)
         else:
             standalone_count += 1
             try:
@@ -526,10 +651,7 @@ def inspect_input_path(path: Path) -> InputInspectionResult:
             except (FileNotFoundError, ValueError, OSError) as exc:
                 warnings.append(f"No se pudo leer '{src_path.name}': {exc}")
                 continue
-            total_bytes += entry.file_size
-            if entry.basename not in seen_basenames:
-                seen_basenames.add(entry.basename)
-                basenames.append(entry.basename)
+            _register_entry(src_path.name, entry)
 
     return InputInspectionResult(
         input_path=path,
@@ -538,6 +660,7 @@ def inspect_input_path(path: Path) -> InputInspectionResult:
         video_basenames=basenames,
         total_bytes=total_bytes,
         warnings=warnings,
+        items=items,
     )
 
 
@@ -617,6 +740,9 @@ class TranscriberApp(ctk.CTk):
         self._is_running = False
         self._active_task_kind = "transcribe"
         self._inspect_seq = 0
+        self._ui_ready = False
+        self._input_collapsed = False
+        self._settings_collapsed = False
         self._advanced_visible = False
         self._context_visible = False
         self._vulkan_visible = False
@@ -624,34 +750,53 @@ class TranscriberApp(ctk.CTk):
         self._last_log_was_cr = False
         self._batch_total = 0
         self._batch_completed = 0
+        self._last_batch_succeeded = 0
         self._current_video_title = ""
         self._spinner_index = 0
         self._spinner_after_id: str | None = None
         self._run_started_mono = 0.0
         self._last_batch_elapsed: float | None = None
         self._current_log_path: Path | None = None
+        self._target_videos_tmp_path: Path | None = None
         self._last_part_check_mono = 0.0
         self._cached_part_mb: float | None = None
+        self._detected_items: list[DetectedVideoItem] = []
+        self._ready_basenames: set[str] = set()
+        self._video_row_vars: dict[str, ctk.BooleanVar] = {}
+        self._video_row_checkboxes: list[ctk.CTkCheckBox] = []
+        self._video_row_badges: dict[str, ctk.CTkLabel] = {}
+        self._output_highlight_active = False
+        self._output_highlight_index = 0
+        self._output_highlight_after_id: str | None = None
+        self._open_out_default_style: dict[str, Any] = {}
+        self._settings_toggle_default_style: dict[str, Any] = {}
+        self._last_output_dir_str = "salida_clases"
         self._lockable_widgets: list[Any] = []
         self._fw_only_widgets: list[Any] = []
         self._option_menu_default_colors: dict[Any, tuple[Any, Any]] = {}
 
         self._build_variables()
         self._build_layout()
+        self._attach_variable_traces()
         self._apply_preset(DEFAULT_PRESET_NAME)
         self._load_default_electronics_context()
         self._sync_mode_widgets()
         self._update_interval_state()
+        self._ui_ready = True
+        self._refresh_collapsed_summaries()
 
         self.protocol("WM_DELETE_WINDOW", self._on_close_window)
         self.after(60, self._poll_queue)
 
     def _build_variables(self) -> None:
         self.input_path_var = ctk.StringVar(value="")
-        self.video_choice_var = ctk.StringVar(value=ALL_VIDEOS_OPTION)
+        self.input_collapsed_summary_var = ctk.StringVar(value="Sin entrada seleccionada")
+        self.settings_collapsed_summary_var = ctk.StringVar(value="")
+        self.video_counter_var = ctk.StringVar(value="0 / 0 seleccionados")
         self.input_summary_var = ctk.StringVar(
             value="Elegí una carpeta, un archivo .zip o un video suelto para empezar."
         )
+        self.auto_collapse_var = ctk.BooleanVar(value=True)
 
         self.mode_var = ctk.StringVar(value=MODE_CPU)
         self.engine_var = ctk.StringVar(value="faster-whisper")
@@ -744,88 +889,229 @@ class TranscriberApp(ctk.CTk):
         self._build_progress_card()
         self._build_console_card()
 
+    def _attach_variable_traces(self) -> None:
+        self.output_dir_var.trace_add("write", lambda *_a: self._on_output_dir_changed())
+        for var in (
+            self.input_path_var,
+            self.mode_var,
+            self.preset_var,
+            self.model_var,
+            self.batch_size_var,
+            self.beam_size_var,
+            self.vk_best_of_var,
+        ):
+            var.trace_add("write", lambda *_a: self._on_summary_field_changed())
+
     def _build_input_card(self) -> None:
-        card = ctk.CTkFrame(self, corner_radius=10)
-        card.grid(row=1, column=0, sticky="ew", padx=16, pady=4)
-        card.grid_columnconfigure(1, weight=1)
+        self.input_card = ctk.CTkFrame(self, corner_radius=10)
+        self.input_card.grid(row=1, column=0, sticky="ew", padx=16, pady=4)
+        self.input_card.grid_columnconfigure(0, weight=1)
 
-        ctk.CTkLabel(
-            card,
-            text="1. Entrada (carpeta, archivo .zip o video suelto)",
+        # Row 0: Fixed header with collapsible toggle + 1-line compact summary
+        header_row = ctk.CTkFrame(self.input_card, fg_color="transparent")
+        header_row.grid(row=0, column=0, sticky="ew", padx=12, pady=(6, 4))
+        header_row.grid_columnconfigure(1, weight=1)
+
+        self.input_toggle_btn = ctk.CTkButton(
+            header_row,
+            text="▾ 1. Entrada",
+            width=126,
+            height=26,
+            anchor="w",
             font=ctk.CTkFont(size=13, weight="bold"),
-        ).grid(row=0, column=0, columnspan=5, sticky="w", padx=14, pady=(8, 4))
+            fg_color="transparent",
+            hover_color="#1e293b",
+            command=self._toggle_input_card,
+        )
+        self.input_toggle_btn.grid(row=0, column=0, sticky="w")
 
-        ctk.CTkLabel(card, text="Ruta:", font=ctk.CTkFont(size=12)).grid(
-            row=1, column=0, sticky="w", padx=(14, 6), pady=3
+        self.input_collapsed_summary_label = ctk.CTkLabel(
+            header_row,
+            textvariable=self.input_collapsed_summary_var,
+            font=ctk.CTkFont(size=11),
+            text_color="#94a3b8",
+            anchor="e",
+        )
+        self.input_collapsed_summary_label.grid(row=0, column=1, sticky="e", padx=(8, 2))
+
+        # Row 1: Collapsible body
+        self.input_body = ctk.CTkFrame(self.input_card, fg_color="transparent")
+        self.input_body.grid(row=1, column=0, sticky="ew", padx=0, pady=(0, 6))
+        self.input_body.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(self.input_body, text="Ruta:", font=ctk.CTkFont(size=12)).grid(
+            row=0, column=0, sticky="w", padx=(14, 6), pady=3
         )
         self.input_entry = self._register_lockable(
             ctk.CTkEntry(
-                card,
+                self.input_body,
                 textvariable=self.input_path_var,
                 placeholder_text="Seleccioná una carpeta, un .zip o un video...",
             )
         )
-        self.input_entry.grid(row=1, column=1, sticky="ew", padx=(0, 8), pady=3)
+        self.input_entry.grid(row=0, column=1, sticky="ew", padx=(0, 8), pady=3)
         self.input_entry.bind("<Return>", lambda _e: self._trigger_inspection())
 
         btn_dir = self._register_lockable(
-            ctk.CTkButton(card, text="Carpeta", width=88, command=self._choose_directory)
+            ctk.CTkButton(
+                self.input_body, text="Carpeta", width=88, command=self._choose_directory
+            )
         )
-        btn_dir.grid(row=1, column=2, padx=3, pady=3)
+        btn_dir.grid(row=0, column=2, padx=3, pady=3)
 
         btn_zip = self._register_lockable(
-            ctk.CTkButton(card, text="Archivo .zip", width=98, command=self._choose_zip)
+            ctk.CTkButton(
+                self.input_body, text="Archivo .zip", width=98, command=self._choose_zip
+            )
         )
-        btn_zip.grid(row=1, column=3, padx=3, pady=3)
+        btn_zip.grid(row=0, column=3, padx=3, pady=3)
 
         btn_vid = self._register_lockable(
             ctk.CTkButton(
-                card, text="Video suelto", width=100, command=self._choose_standalone_video
+                self.input_body,
+                text="Video suelto",
+                width=100,
+                command=self._choose_standalone_video,
             )
         )
-        btn_vid.grid(row=1, column=4, padx=(3, 14), pady=3)
+        btn_vid.grid(row=0, column=4, padx=(3, 14), pady=3)
 
-        ctk.CTkLabel(card, text="Video:", font=ctk.CTkFont(size=12)).grid(
-            row=2, column=0, sticky="w", padx=(14, 6), pady=(3, 2)
+        # Row 1 of body: Compact video checklist toolbar
+        sel_bar = ctk.CTkFrame(self.input_body, fg_color="transparent")
+        sel_bar.grid(row=1, column=0, columnspan=5, sticky="ew", padx=14, pady=(4, 2))
+        sel_bar.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(sel_bar, text="Videos:", font=ctk.CTkFont(size=12)).grid(
+            row=0, column=0, sticky="w"
         )
-        self.video_combo = self._register_lockable(
-            ctk.CTkComboBox(
-                card,
-                variable=self.video_choice_var,
-                values=[ALL_VIDEOS_OPTION],
-                state="readonly",
+        self.video_counter_label = ctk.CTkLabel(
+            sel_bar,
+            textvariable=self.video_counter_var,
+            font=ctk.CTkFont(size=11),
+            text_color="#94a3b8",
+            anchor="w",
+        )
+        self.video_counter_label.grid(row=0, column=1, sticky="w", padx=(8, 8))
+
+        self.select_all_btn = self._register_lockable(
+            ctk.CTkButton(
+                sel_bar,
+                text="Todos",
+                width=64,
+                height=24,
+                font=ctk.CTkFont(size=11),
+                fg_color="#334155",
+                hover_color="#475569",
+                command=self._select_all_videos,
             )
         )
-        self.video_combo.grid(row=2, column=1, columnspan=4, sticky="ew", padx=(0, 14), pady=(3, 2))
+        self.select_all_btn.grid(row=0, column=2, padx=(0, 4))
 
+        self.select_none_btn = self._register_lockable(
+            ctk.CTkButton(
+                sel_bar,
+                text="Ninguno",
+                width=72,
+                height=24,
+                font=ctk.CTkFont(size=11),
+                fg_color="#334155",
+                hover_color="#475569",
+                command=self._select_no_videos,
+            )
+        )
+        self.select_none_btn.grid(row=0, column=3, padx=(0, 4))
+
+        self.select_pending_btn = self._register_lockable(
+            ctk.CTkButton(
+                sel_bar,
+                text="Solo pendientes",
+                width=112,
+                height=24,
+                font=ctk.CTkFont(size=11),
+                fg_color="#334155",
+                hover_color="#475569",
+                command=self._select_pending_videos,
+            )
+        )
+        self.select_pending_btn.grid(row=0, column=4)
+
+        # Row 2 of body: Scrollable video checkboxes list
+        self.video_list_frame = ctk.CTkScrollableFrame(
+            self.input_body,
+            height=130,
+            fg_color="#111827",
+            corner_radius=6,
+        )
+        self.video_list_frame.grid(
+            row=2, column=0, columnspan=5, sticky="ew", padx=14, pady=(1, 3)
+        )
+        self.video_list_frame.grid_columnconfigure(0, weight=1)
+        self._render_video_placeholder(
+            "Elegí una carpeta, un archivo .zip o un video suelto para listar los videos."
+        )
+
+        # Row 3 of body: Inspection summary
         self.input_summary_label = ctk.CTkLabel(
-            card,
+            self.input_body,
             textvariable=self.input_summary_var,
             font=ctk.CTkFont(size=11),
             text_color="#94a3b8",
         )
         self.input_summary_label.grid(
-            row=3, column=0, columnspan=5, sticky="w", padx=14, pady=(1, 7)
+            row=3, column=0, columnspan=5, sticky="w", padx=14, pady=(1, 2)
         )
 
     def _build_settings_card(self) -> None:
-        card = ctk.CTkFrame(self, corner_radius=10)
-        card.grid(row=2, column=0, sticky="ew", padx=16, pady=4)
-        card.grid_columnconfigure(0, weight=1)
+        self.settings_card = ctk.CTkFrame(self, corner_radius=10)
+        self.settings_card.grid(row=2, column=0, sticky="ew", padx=16, pady=4)
+        self.settings_card.grid_columnconfigure(0, weight=1)
 
-        # Row 0: Mode segmented selector
-        mode_row = ctk.CTkFrame(card, fg_color="transparent")
-        mode_row.grid(row=0, column=0, sticky="ew", padx=14, pady=(8, 4))
-        mode_row.grid_columnconfigure(2, weight=1)
+        # Row 0: Fixed header with collapsible toggle + 1-line compact summary
+        settings_header = ctk.CTkFrame(self.settings_card, fg_color="transparent")
+        settings_header.grid(row=0, column=0, sticky="ew", padx=12, pady=(6, 4))
+        settings_header.grid_columnconfigure(1, weight=1)
 
-        ctk.CTkLabel(
-            mode_row,
-            text="2. Motor y salida",
+        self.settings_toggle_btn = ctk.CTkButton(
+            settings_header,
+            text="▾ 2. Motor y salida",
+            width=168,
+            height=26,
+            anchor="w",
             font=ctk.CTkFont(size=13, weight="bold"),
-        ).grid(row=0, column=0, sticky="w", padx=(0, 12))
+            fg_color="transparent",
+            hover_color="#1e293b",
+            border_width=0,
+            command=self._toggle_settings_card,
+        )
+        self.settings_toggle_btn.grid(row=0, column=0, sticky="w")
+        self._settings_toggle_default_style = {
+            "fg_color": self.settings_toggle_btn.cget("fg_color"),
+            "hover_color": self.settings_toggle_btn.cget("hover_color"),
+            "border_width": self.settings_toggle_btn.cget("border_width"),
+            "border_color": self.settings_toggle_btn.cget("border_color"),
+        }
+
+        self.settings_collapsed_summary_label = ctk.CTkLabel(
+            settings_header,
+            textvariable=self.settings_collapsed_summary_var,
+            font=ctk.CTkFont(size=11),
+            text_color="#94a3b8",
+            anchor="e",
+        )
+        self.settings_collapsed_summary_label.grid(row=0, column=1, sticky="e", padx=(8, 2))
+
+        # Row 1: Collapsible body (holds mode_row, preset_row, eng, vulkan/adv/context, out_row1/2)
+        self.settings_body = ctk.CTkFrame(self.settings_card, fg_color="transparent")
+        self.settings_body.grid(row=1, column=0, sticky="ew", padx=0, pady=(0, 2))
+        self.settings_body.grid_columnconfigure(0, weight=1)
+
+        # Body Row 0: Mode segmented selector
+        mode_row = ctk.CTkFrame(self.settings_body, fg_color="transparent")
+        mode_row.grid(row=0, column=0, sticky="ew", padx=14, pady=(2, 4))
+        mode_row.grid_columnconfigure(1, weight=1)
 
         ctk.CTkLabel(mode_row, text="Modo:", font=ctk.CTkFont(size=12, weight="bold")).grid(
-            row=0, column=1, sticky="w", padx=(0, 6)
+            row=0, column=0, sticky="w", padx=(0, 6)
         )
         self.mode_selector = self._register_lockable(
             ctk.CTkSegmentedButton(
@@ -835,7 +1121,7 @@ class TranscriberApp(ctk.CTk):
                 command=self._on_mode_changed,
             )
         )
-        self.mode_selector.grid(row=0, column=2, sticky="w")
+        self.mode_selector.grid(row=0, column=1, sticky="w")
 
         self.restore_btn = self._register_lockable(
             ctk.CTkButton(
@@ -847,10 +1133,10 @@ class TranscriberApp(ctk.CTk):
                 command=self._restore_defaults,
             )
         )
-        self.restore_btn.grid(row=0, column=3, sticky="e")
+        self.restore_btn.grid(row=0, column=2, sticky="e")
 
-        # Row 1: Preset selector + compact collapsible toggles (fits cleanly at 920px)
-        preset_row = ctk.CTkFrame(card, fg_color="transparent")
+        # Body Row 1: Preset selector + compact collapsible toggles (fits cleanly at 920px)
+        preset_row = ctk.CTkFrame(self.settings_body, fg_color="transparent")
         preset_row.grid(row=1, column=0, sticky="ew", padx=14, pady=(2, 4))
         preset_row.grid_columnconfigure(1, weight=1)
 
@@ -888,8 +1174,8 @@ class TranscriberApp(ctk.CTk):
         )
         self.adv_toggle_btn.grid(row=0, column=3, sticky="e")
 
-        # Row 2: Engine grid (2 compact rows)
-        eng = ctk.CTkFrame(card, fg_color="transparent")
+        # Body Row 2: Engine grid (2 compact rows)
+        eng = ctk.CTkFrame(self.settings_body, fg_color="transparent")
         eng.grid(row=2, column=0, sticky="ew", padx=14, pady=2)
         for col in range(8):
             eng.grid_columnconfigure(col, weight=1 if col in (1, 3, 5, 7) else 0)
@@ -978,8 +1264,8 @@ class TranscriberApp(ctk.CTk):
         )
         self.batch_entry.grid(row=1, column=7, sticky="ew", pady=3)
 
-        # Row 3 (conditional): Expanded Vulkan panel (only shown in GPU AMD Vulkan mode)
-        self.vulkan_frame = ctk.CTkFrame(card, fg_color="#1a202c", corner_radius=8)
+        # Body Row 3 (conditional): Expanded Vulkan panel (only shown in GPU AMD Vulkan mode)
+        self.vulkan_frame = ctk.CTkFrame(self.settings_body, fg_color="#1a202c", corner_radius=8)
         self.vulkan_frame.grid_columnconfigure(1, weight=1)
         self.vulkan_frame.grid_columnconfigure(4, weight=1)
 
@@ -1164,8 +1450,8 @@ class TranscriberApp(ctk.CTk):
         )
         self.vk_f16_cb.pack(side="left")
 
-        # Row 4 (collapsible): Advanced VAD / Context
-        self.adv_frame = ctk.CTkFrame(card, fg_color="#1a202c", corner_radius=8)
+        # Body Row 4 (collapsible): Advanced VAD / Context
+        self.adv_frame = ctk.CTkFrame(self.settings_body, fg_color="#1a202c", corner_radius=8)
         self.adv_frame.grid_columnconfigure(1, weight=1)
         self.adv_frame.grid_columnconfigure(3, weight=1)
         self.adv_frame.grid_columnconfigure(5, weight=1)
@@ -1211,8 +1497,8 @@ class TranscriberApp(ctk.CTk):
         )
         self.no_prev_cb.grid(row=1, column=0, columnspan=6, sticky="w", padx=10, pady=(2, 7))
 
-        # Row 5 (collapsible): Context / Prompt (Electrónica Aplicada)
-        self.context_frame = ctk.CTkFrame(card, fg_color="#1a202c", corner_radius=8)
+        # Body Row 5 (collapsible): Context / Prompt (Electrónica Aplicada)
+        self.context_frame = ctk.CTkFrame(self.settings_body, fg_color="#1a202c", corner_radius=8)
         self.context_frame.grid_columnconfigure(0, weight=1)
 
         ctx_head = ctk.CTkFrame(self.context_frame, fg_color="transparent")
@@ -1277,8 +1563,8 @@ class TranscriberApp(ctk.CTk):
         )
         self.note_box.grid(row=4, column=0, sticky="ew", padx=10, pady=(0, 7))
 
-        # Row 6 & 7: Output section
-        out_row1 = ctk.CTkFrame(card, fg_color="transparent")
+        # Body Row 6 & 7: Output section
+        out_row1 = ctk.CTkFrame(self.settings_body, fg_color="transparent")
         out_row1.grid(row=6, column=0, sticky="ew", padx=14, pady=(5, 3))
         out_row1.grid_columnconfigure(1, weight=1)
 
@@ -1289,23 +1575,32 @@ class TranscriberApp(ctk.CTk):
             ctk.CTkEntry(out_row1, textvariable=self.output_dir_var)
         )
         self.output_entry.grid(row=0, column=1, sticky="ew", padx=(0, 8))
+        self.output_entry.bind("<Return>", lambda _e: self._on_output_dir_changed())
+        self.output_entry.bind("<FocusOut>", lambda _e: self._on_output_dir_changed())
 
         btn_browse_out = self._register_lockable(
             ctk.CTkButton(out_row1, text="Examinar", width=90, command=self._choose_output_dir)
         )
         btn_browse_out.grid(row=0, column=2, padx=(0, 6))
 
-        btn_open_out = ctk.CTkButton(
+        self.open_out_btn = ctk.CTkButton(
             out_row1,
             text="Abrir carpeta",
-            width=106,
+            width=108,
             fg_color="#334155",
             hover_color="#475569",
+            border_width=0,
             command=self._open_output_dir,
         )
-        btn_open_out.grid(row=0, column=3)
+        self.open_out_btn.grid(row=0, column=3)
+        self._open_out_default_style = {
+            "fg_color": self.open_out_btn.cget("fg_color"),
+            "hover_color": self.open_out_btn.cget("hover_color"),
+            "border_width": self.open_out_btn.cget("border_width"),
+            "border_color": self.open_out_btn.cget("border_color"),
+        }
 
-        out_row2 = ctk.CTkFrame(card, fg_color="transparent")
+        out_row2 = ctk.CTkFrame(self.settings_body, fg_color="transparent")
         out_row2.grid(row=7, column=0, sticky="ew", padx=14, pady=(2, 8))
 
         ctk.CTkLabel(out_row2, text="Timestamps:", font=ctk.CTkFont(size=12)).pack(
@@ -1357,34 +1652,56 @@ class TranscriberApp(ctk.CTk):
 
         btn_row = ctk.CTkFrame(card, fg_color="transparent")
         btn_row.grid(row=0, column=0, sticky="ew", padx=14, pady=(8, 6))
-        btn_row.grid_columnconfigure(2, weight=1)
+        btn_row.grid_columnconfigure(4, weight=1)
 
         self.start_btn = self._register_lockable(
             ctk.CTkButton(
                 btn_row,
                 text="▶  Iniciar transcripción",
                 height=36,
-                width=210,
+                width=200,
                 font=ctk.CTkFont(size=14, weight="bold"),
                 fg_color="#16a34a",
                 hover_color="#15803d",
                 command=self._start_transcription,
             )
         )
-        self.start_btn.grid(row=0, column=0, padx=(0, 10))
+        self.start_btn.grid(row=0, column=0, padx=(0, 8))
 
         self.stop_btn = ctk.CTkButton(
             btn_row,
             text="■  Detener",
             height=36,
-            width=128,
+            width=118,
             font=ctk.CTkFont(size=14, weight="bold"),
             fg_color="#dc2626",
             hover_color="#b91c1c",
             state="disabled",
             command=self._stop_transcription,
         )
-        self.stop_btn.grid(row=0, column=1, padx=(0, 14))
+        self.stop_btn.grid(row=0, column=1, padx=(0, 10))
+
+        self.compact_toggle_btn = ctk.CTkButton(
+            btn_row,
+            text="Compactar config",
+            height=30,
+            width=134,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color="#334155",
+            hover_color="#475569",
+            command=self._toggle_compact_config,
+        )
+        self.compact_toggle_btn.grid(row=0, column=2, padx=(0, 10))
+
+        self.auto_collapse_cb = ctk.CTkCheckBox(
+            btn_row,
+            text="Auto-plegar al iniciar",
+            variable=self.auto_collapse_var,
+            font=ctk.CTkFont(size=11),
+            checkbox_width=16,
+            checkbox_height=16,
+        )
+        self.auto_collapse_cb.grid(row=0, column=3, padx=(0, 10))
 
         self.stage_detail_label = ctk.CTkLabel(
             btn_row,
@@ -1393,7 +1710,7 @@ class TranscriberApp(ctk.CTk):
             text_color="#e2e8f0",
             anchor="e",
         )
-        self.stage_detail_label.grid(row=0, column=2, sticky="e")
+        self.stage_detail_label.grid(row=0, column=4, sticky="e")
 
         # Current video progress
         vid_info = ctk.CTkFrame(card, fg_color="transparent")
@@ -1512,6 +1829,301 @@ class TranscriberApp(ctk.CTk):
         self.console_box.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 10))
 
     # --- UI Helpers ---
+
+    def _resolve_output_dir_path(self) -> Path:
+        raw = self.output_dir_var.get().strip() or "salida_clases"
+        base = Path(raw)
+        if not base.is_absolute():
+            base = self.project_dir / base
+        return base
+
+    def _refresh_collapsed_summaries(self) -> None:
+        self.input_collapsed_summary_var.set(
+            format_collapsed_input_summary(
+                input_path=self.input_path_var.get(),
+                items=self._detected_items,
+                selected_basenames=self._get_selected_basenames(),
+            )
+        )
+        self.settings_collapsed_summary_var.set(
+            format_collapsed_engine_summary(
+                mode=self.mode_var.get(),
+                engine=self.engine_var.get(),
+                model=self.model_var.get(),
+                batch_size=self.batch_size_var.get(),
+                beam_size=self.beam_size_var.get(),
+                best_of=self.vk_best_of_var.get(),
+                output_dir=self.output_dir_var.get(),
+            )
+        )
+
+    def _on_summary_field_changed(self) -> None:
+        if not self._ui_ready:
+            return
+        self._refresh_collapsed_summaries()
+
+    def _on_output_dir_changed(self) -> None:
+        if not self._ui_ready:
+            return
+        new_val = self.output_dir_var.get().strip()
+        if new_val != self._last_output_dir_str:
+            self._last_output_dir_str = new_val
+            if self._output_highlight_active:
+                self._stop_output_highlight()
+        self._refresh_ready_badges()
+        self._refresh_collapsed_summaries()
+
+    def _update_compact_button_text(self) -> None:
+        if self._input_collapsed and self._settings_collapsed:
+            self.compact_toggle_btn.configure(text="Expandir config")
+        else:
+            self.compact_toggle_btn.configure(text="Compactar config")
+
+    def _set_input_card_collapsed(self, collapsed: bool) -> None:
+        self._refresh_collapsed_summaries()
+        if collapsed and not self._input_collapsed:
+            self.input_body.grid_forget()
+            self.input_toggle_btn.configure(text="▸ 1. Entrada")
+            self._input_collapsed = True
+        elif not collapsed and self._input_collapsed:
+            self.input_body.grid(row=1, column=0, sticky="ew", padx=0, pady=(0, 6))
+            self.input_toggle_btn.configure(text="▾ 1. Entrada")
+            self._input_collapsed = False
+        self._update_compact_button_text()
+
+    def _set_settings_card_collapsed(self, collapsed: bool) -> None:
+        self._refresh_collapsed_summaries()
+        if collapsed and not self._settings_collapsed:
+            self.settings_body.grid_forget()
+            self.settings_toggle_btn.configure(text="▸ 2. Motor y salida")
+            self._settings_collapsed = True
+        elif not collapsed and self._settings_collapsed:
+            self.settings_body.grid(row=1, column=0, sticky="ew", padx=0, pady=(0, 2))
+            self.settings_toggle_btn.configure(text="▾ 2. Motor y salida")
+            self._settings_collapsed = False
+        self._update_compact_button_text()
+        self._sync_output_highlight_targets()
+
+    def _toggle_input_card(self) -> None:
+        self._set_input_card_collapsed(not self._input_collapsed)
+
+    def _toggle_settings_card(self) -> None:
+        self._set_settings_card_collapsed(not self._settings_collapsed)
+
+    def _set_cards_collapsed(self, collapsed: bool) -> None:
+        self._set_input_card_collapsed(collapsed)
+        self._set_settings_card_collapsed(collapsed)
+
+    def _toggle_compact_config(self) -> None:
+        if self._input_collapsed and self._settings_collapsed:
+            self._set_cards_collapsed(False)
+        else:
+            self._set_cards_collapsed(True)
+
+    # --- Video Checklist Helpers ---
+
+    def _render_video_placeholder(self, message: str) -> None:
+        for child in list(self.video_list_frame.winfo_children()):
+            child.destroy()
+        self._video_row_vars.clear()
+        self._video_row_checkboxes.clear()
+        self._video_row_badges.clear()
+        ctk.CTkLabel(
+            self.video_list_frame,
+            text=message,
+            font=ctk.CTkFont(size=11),
+            text_color="#64748b",
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w", padx=8, pady=12)
+
+    def _rebuild_video_checklist(
+        self,
+        items: Sequence[DetectedVideoItem],
+        placeholder: str | None = None,
+    ) -> None:
+        self._detected_items = list(items)
+        if not self._detected_items:
+            self._ready_basenames = set()
+            self._render_video_placeholder(
+                placeholder
+                or "Elegí una carpeta, un archivo .zip o un video suelto para listar los videos."
+            )
+            self._update_video_selection_summary()
+            return
+
+        for child in list(self.video_list_frame.winfo_children()):
+            child.destroy()
+        self._video_row_vars.clear()
+        self._video_row_checkboxes.clear()
+        self._video_row_badges.clear()
+
+        ready = get_ready_basenames(self._detected_items, self._resolve_output_dir_path())
+        self._ready_basenames = ready
+        multi_source = len({item.source_name for item in self._detected_items}) > 1
+
+        for idx, item in enumerate(self._detected_items):
+            row_frame = ctk.CTkFrame(self.video_list_frame, fg_color="transparent")
+            row_frame.grid(row=idx, column=0, sticky="ew", padx=4, pady=1)
+            row_frame.grid_columnconfigure(0, weight=1)
+
+            var = ctk.BooleanVar(value=True)
+            size_str = _format_bytes(item.file_size)
+            if multi_source:
+                short_src = _truncate_middle(item.source_name, 22)
+                cb_text = f"{item.basename}  ({size_str} · {short_src})"
+            else:
+                cb_text = f"{item.basename}  ({size_str})"
+
+            cb = ctk.CTkCheckBox(
+                row_frame,
+                text=cb_text,
+                variable=var,
+                font=ctk.CTkFont(size=11),
+                checkbox_width=16,
+                checkbox_height=16,
+                command=self._on_video_checkbox_toggled,
+            )
+            if self._is_running:
+                cb.configure(state="disabled")
+            cb.grid(row=0, column=0, sticky="w", padx=(2, 6))
+
+            badge = ctk.CTkLabel(
+                row_frame,
+                text="✓ lista" if item.basename in ready else "",
+                font=ctk.CTkFont(size=10, weight="bold"),
+                text_color="#4ade80",
+                anchor="e",
+            )
+            badge.grid(row=0, column=1, sticky="e", padx=(4, 6))
+
+            self._video_row_vars[item.basename] = var
+            self._video_row_checkboxes.append(cb)
+            self._video_row_badges[item.basename] = badge
+
+        self._update_video_selection_summary()
+
+    def _get_selected_basenames(self) -> list[str]:
+        selected: list[str] = []
+        for item in self._detected_items:
+            var = self._video_row_vars.get(item.basename)
+            if var is not None and bool(var.get()):
+                selected.append(item.basename)
+        return selected
+
+    def _on_video_checkbox_toggled(self) -> None:
+        self._update_video_selection_summary()
+
+    def _select_all_videos(self) -> None:
+        for var in self._video_row_vars.values():
+            var.set(True)
+        self._update_video_selection_summary()
+
+    def _select_no_videos(self) -> None:
+        for var in self._video_row_vars.values():
+            var.set(False)
+        self._update_video_selection_summary()
+
+    def _select_pending_videos(self) -> None:
+        ready = get_ready_basenames(self._detected_items, self._resolve_output_dir_path())
+        self._ready_basenames = ready
+        for basename, badge in self._video_row_badges.items():
+            badge.configure(text="✓ lista" if basename in ready else "")
+        for basename, var in self._video_row_vars.items():
+            var.set(basename not in ready)
+        self._update_video_selection_summary()
+
+    def _refresh_ready_badges(self) -> None:
+        ready = get_ready_basenames(self._detected_items, self._resolve_output_dir_path())
+        self._ready_basenames = ready
+        for basename, badge in self._video_row_badges.items():
+            badge.configure(text="✓ lista" if basename in ready else "")
+        self._update_video_selection_summary()
+
+    def _update_video_selection_summary(self) -> None:
+        total = len(self._detected_items)
+        sel_count = len(self._get_selected_basenames())
+        ready_count = len(self._ready_basenames)
+        if total == 0:
+            self.video_counter_var.set("0 / 0 seleccionados")
+        else:
+            counter = f"{sel_count} / {total} seleccionados"
+            if ready_count > 0:
+                ready_label = "ya lista" if ready_count == 1 else "ya listas"
+                counter += f" · {ready_count} {ready_label}"
+            self.video_counter_var.set(counter)
+        self._refresh_collapsed_summaries()
+
+    # --- Output Button Green Highlight ---
+
+    def _apply_output_highlight_frame(self, border_color: str) -> None:
+        self.open_out_btn.configure(
+            fg_color=OUTPUT_HIGHLIGHT_FG_COLOR,
+            hover_color=OUTPUT_HIGHLIGHT_HOVER_COLOR,
+            border_width=2,
+            border_color=border_color,
+        )
+        if self._settings_collapsed:
+            self.settings_toggle_btn.configure(
+                fg_color=OUTPUT_HIGHLIGHT_FG_COLOR,
+                hover_color=OUTPUT_HIGHLIGHT_HOVER_COLOR,
+                border_width=2,
+                border_color=border_color,
+            )
+        else:
+            self.settings_toggle_btn.configure(**self._settings_toggle_default_style)
+
+    def _start_output_highlight(self) -> None:
+        if self._output_highlight_after_id is not None:
+            try:
+                self.after_cancel(self._output_highlight_after_id)
+            except Exception:
+                pass
+            self._output_highlight_after_id = None
+        self._output_highlight_active = True
+        self._output_highlight_index = 0
+        self._tick_output_highlight()
+
+    def _tick_output_highlight(self) -> None:
+        if not self._output_highlight_active:
+            self._output_highlight_after_id = None
+            return
+        border_color = OUTPUT_HIGHLIGHT_BORDER_COLORS[
+            self._output_highlight_index % len(OUTPUT_HIGHLIGHT_BORDER_COLORS)
+        ]
+        self._output_highlight_index += 1
+        self._apply_output_highlight_frame(border_color)
+        self._output_highlight_after_id = self.after(
+            OUTPUT_HIGHLIGHT_PULSE_MS,
+            self._tick_output_highlight,
+        )
+
+    def _sync_output_highlight_targets(self) -> None:
+        if not self._output_highlight_active:
+            return
+        idx = max(0, self._output_highlight_index - 1) % len(OUTPUT_HIGHLIGHT_BORDER_COLORS)
+        self._apply_output_highlight_frame(OUTPUT_HIGHLIGHT_BORDER_COLORS[idx])
+
+    def _stop_output_highlight(self) -> None:
+        self._output_highlight_active = False
+        if self._output_highlight_after_id is not None:
+            try:
+                self.after_cancel(self._output_highlight_after_id)
+            except Exception:
+                pass
+            self._output_highlight_after_id = None
+        if self._open_out_default_style:
+            self.open_out_btn.configure(**self._open_out_default_style)
+        if self._settings_toggle_default_style:
+            self.settings_toggle_btn.configure(**self._settings_toggle_default_style)
+
+    def _cleanup_target_videos_tmp(self) -> None:
+        tmp_path = self._target_videos_tmp_path
+        self._target_videos_tmp_path = None
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def _set_stage(self, text: str, style_key: str = "idle") -> None:
         self.stage_var.set(text)
@@ -1697,10 +2309,12 @@ class TranscriberApp(ctk.CTk):
         self._apply_fw_option_menu_colors(dimmed=is_vulkan)
 
         if self._is_running:
+            self._refresh_collapsed_summaries()
             return
         fw_state = "disabled" if is_vulkan else "normal"
         for widget in self._fw_only_widgets:
             widget.configure(state=fw_state)
+        self._refresh_collapsed_summaries()
 
     def _on_mode_changed(self, selected_mode: str) -> None:
         self.mode_var.set(selected_mode)
@@ -1779,11 +2393,11 @@ class TranscriberApp(ctk.CTk):
 
     def _set_controls_locked(self, locked: bool) -> None:
         self._is_running = locked
+        state = "disabled" if locked else "normal"
         for widget in self._lockable_widgets:
-            if widget is self.video_combo:
-                widget.configure(state="disabled" if locked else "readonly")
-            else:
-                widget.configure(state="disabled" if locked else "normal")
+            widget.configure(state=state)
+        for cb in self._video_row_checkboxes:
+            cb.configure(state=state)
         self.stop_btn.configure(state="normal" if locked else "disabled")
         if not locked:
             self._sync_mode_widgets()
@@ -1847,12 +2461,11 @@ class TranscriberApp(ctk.CTk):
         selected = filedialog.askdirectory(title="Seleccionar carpeta de salida")
         if selected:
             self.output_dir_var.set(selected)
+            self._on_output_dir_changed()
 
     def _open_output_dir(self) -> None:
-        raw = self.output_dir_var.get().strip() or "salida_clases"
-        base = Path(raw)
-        if not base.is_absolute():
-            base = self.project_dir / base
+        self._stop_output_highlight()
+        base = self._resolve_output_dir_path()
         transcripts_dir = base / "transcripts"
         target = transcripts_dir if transcripts_dir.is_dir() else base
         if not target.exists():
@@ -1863,10 +2476,7 @@ class TranscriberApp(ctk.CTk):
             messagebox.showerror("Error al abrir carpeta", f"No se pudo abrir '{target}':\n{exc}")
 
     def _open_logs_dir(self) -> None:
-        raw = self.output_dir_var.get().strip() or "salida_clases"
-        base = Path(raw)
-        if not base.is_absolute():
-            base = self.project_dir / base
+        base = self._resolve_output_dir_path()
         logs_dir = base / "logs"
         logs_dir.mkdir(parents=True, exist_ok=True)
         try:
@@ -1877,23 +2487,26 @@ class TranscriberApp(ctk.CTk):
     def _trigger_inspection(self) -> None:
         raw = self.input_path_var.get().strip()
         if not raw:
-            self.video_combo.configure(values=[ALL_VIDEOS_OPTION])
-            self.video_choice_var.set(ALL_VIDEOS_OPTION)
+            self._rebuild_video_checklist(
+                [],
+                placeholder="Elegí una carpeta, un archivo .zip o un video suelto para listar los videos.",
+            )
             self.input_summary_var.set("Elegí una carpeta, un archivo .zip o un video suelto.")
             return
 
         path = Path(raw)
         if not path.exists():
-            self.video_combo.configure(values=[ALL_VIDEOS_OPTION])
-            self.video_choice_var.set(ALL_VIDEOS_OPTION)
+            self._rebuild_video_checklist(
+                [],
+                placeholder=f"La ruta no existe: {path}",
+            )
             self.input_summary_var.set(f"La ruta no existe: {path}")
             return
 
         self._inspect_seq += 1
         seq = self._inspect_seq
         self.input_summary_var.set("Analizando entrada...")
-        self.video_combo.configure(values=[ALL_VIDEOS_OPTION])
-        self.video_choice_var.set(ALL_VIDEOS_OPTION)
+        self._rebuild_video_checklist([], placeholder="Analizando entrada...")
 
         def worker() -> None:
             try:
@@ -1907,9 +2520,10 @@ class TranscriberApp(ctk.CTk):
     def _apply_inspection_result(self, seq: int, result: InputInspectionResult) -> None:
         if seq != self._inspect_seq:
             return
-        values = [ALL_VIDEOS_OPTION, *result.video_basenames]
-        self.video_combo.configure(values=values)
-        self.video_choice_var.set(ALL_VIDEOS_OPTION)
+        self._rebuild_video_checklist(
+            result.items,
+            placeholder="No se encontraron videos soportados en la entrada seleccionada.",
+        )
         self.input_summary_var.set(result.format_summary())
         for warn in result.warnings:
             self._append_console(f"[WARN] {warn}\n")
@@ -2051,12 +2665,32 @@ class TranscriberApp(ctk.CTk):
         if raw_limit:
             limit = self._parse_int_field("limit", raw_limit, 1)
 
-        selected_video = self.video_choice_var.get().strip()
-        target_video = (
-            None
-            if not selected_video or selected_video == ALL_VIDEOS_OPTION
-            else selected_video
-        )
+        target_video: str | None = None
+        target_videos_file: Path | None = None
+        if self._detected_items:
+            selected_basenames = self._get_selected_basenames()
+            if not selected_basenames:
+                raise ValueError("Seleccioná al menos un video para transcribir.")
+            if len(selected_basenames) == len(self._detected_items):
+                self._cleanup_target_videos_tmp()
+            elif len(selected_basenames) == 1:
+                self._cleanup_target_videos_tmp()
+                target_video = selected_basenames[0]
+            else:
+                self._cleanup_target_videos_tmp()
+                with tempfile.NamedTemporaryFile(
+                    mode="w",
+                    encoding="utf-8",
+                    suffix=".txt",
+                    prefix="transcribe_sel_",
+                    delete=False,
+                ) as tmp_fh:
+                    tmp_fh.write("\n".join(selected_basenames) + "\n")
+                    tmp_path = Path(tmp_fh.name)
+                self._target_videos_tmp_path = tmp_path
+                target_videos_file = tmp_path
+        else:
+            self._cleanup_target_videos_tmp()
 
         raw_vk_bin = self.whisper_cpp_bin_var.get().strip()
         raw_vk_model = self.whisper_cpp_model_var.get().strip()
@@ -2069,6 +2703,7 @@ class TranscriberApp(ctk.CTk):
             input_path=input_path,
             output_dir=output_dir,
             target_video=target_video,
+            target_videos_file=target_videos_file,
             engine=self.engine_var.get().strip() or "faster-whisper",
             model=model,
             device=self.device_var.get().strip() or "cpu",
@@ -2127,14 +2762,18 @@ class TranscriberApp(ctk.CTk):
 
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
 
+        self._stop_output_highlight()
         self._stop_requested = False
         self._active_task_kind = "transcribe"
         self._current_log_path = log_path
         self._last_batch_elapsed = None
+        self._last_batch_succeeded = 0
         self._batch_total = 0
         self._batch_completed = 0
         self._current_video_title = ""
         self._set_controls_locked(True)
+        if self.auto_collapse_var.get():
+            self._set_cards_collapsed(True)
         self._set_stage("Iniciando proceso...", "running")
         self._set_video_bar_indeterminate(True)
         self.video_title_var.set("Video actual: preparando...")
@@ -2168,6 +2807,7 @@ class TranscriberApp(ctk.CTk):
                 creationflags=creationflags,
             )
         except OSError as exc:
+            self._cleanup_target_videos_tmp()
             append_log_line(log_path, f"Error al lanzar main.py: {exc}", prefix="GUI:ERROR")
             self._set_video_bar_indeterminate(False)
             self._set_controls_locked(False)
@@ -2407,6 +3047,7 @@ class TranscriberApp(ctk.CTk):
             dur = float(event.get("duration", 0.0))
             rtf = event.get("rtf")
             rtf_str = f"{float(rtf):.2f}x" if rtf is not None else "N/D"
+            self._last_batch_succeeded += 1
 
             self._set_video_bar_indeterminate(False)
             self.video_progress.set(1.0)
@@ -2439,6 +3080,7 @@ class TranscriberApp(ctk.CTk):
             failed = int(event.get("failed", 0))
             elapsed = float(event.get("elapsed_seconds", 0.0))
             self._last_batch_elapsed = elapsed
+            self._last_batch_succeeded = max(self._last_batch_succeeded, succeeded)
             self._update_batch_progress(succeeded + skipped + failed, total)
             self.batch_eta_var.set(
                 f"Finalizado en {format_timestamp_hms(elapsed)} "
@@ -2479,7 +3121,11 @@ class TranscriberApp(ctk.CTk):
                 self._stop_activity_spinner("error", elapsed_seconds=final_elapsed)
             return
 
-        reason_label = "DETENIDO_POR_USUARIO" if self._stop_requested else f"exit_code={returncode}"
+        self._cleanup_target_videos_tmp()
+        self._refresh_ready_badges()
+
+        was_stopped = self._stop_requested
+        reason_label = "DETENIDO_POR_USUARIO" if was_stopped else f"exit_code={returncode}"
         if self._current_log_path is not None:
             append_log_line(
                 self._current_log_path,
@@ -2487,7 +3133,12 @@ class TranscriberApp(ctk.CTk):
                 prefix="GUI",
             )
 
-        if self._stop_requested:
+        should_highlight_output = (
+            (not was_stopped and (self._last_batch_succeeded > 0 or (returncode == 0 and self._batch_total > 0)))
+            or (was_stopped and self._last_batch_succeeded > 0)
+        )
+
+        if was_stopped:
             self._set_stage("Detenido por el usuario", "stopped")
             self._stop_activity_spinner("stopped", elapsed_seconds=final_elapsed)
             self._append_console(
@@ -2505,6 +3156,9 @@ class TranscriberApp(ctk.CTk):
                 self._set_stage(f"Error (código {returncode})", "error")
             self._stop_activity_spinner("error", elapsed_seconds=final_elapsed)
 
+        if should_highlight_output:
+            self._start_output_highlight()
+
     def _on_close_window(self) -> None:
         if self._process is not None and self._process.poll() is None:
             confirm = messagebox.askyesno(
@@ -2517,6 +3171,8 @@ class TranscriberApp(ctk.CTk):
                 return
             self._stop_requested = True
             terminate_process_tree(self._process)
+        self._cleanup_target_videos_tmp()
+        self._stop_output_highlight()
         self._stop_activity_spinner("idle")
         self.destroy()
 

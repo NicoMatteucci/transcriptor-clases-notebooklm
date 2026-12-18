@@ -770,19 +770,19 @@ class TestGuiHelpersAndApp(unittest.TestCase):
                 format_compact=lambda: "Vulkan DLL: OK · whisper-cli+Vulkan: FALTA · Modelo ggml: FALTA · Silero VAD: FALTA",
             )
             app._vulkan_details_user_override = None
-            with patch("gui.get_vulkan_setup_status", return_value=fake_vk_ready):
+            with patch("ui.app.get_vulkan_setup_status", return_value=fake_vk_ready):
                 app._refresh_vulkan_status()
             self.assertFalse(app._vulkan_details_visible)
             self.assertEqual(app.vulkan_details_frame.winfo_manager(), "")
             self.assertEqual(app.vk_details_toggle_btn.cget("text"), "▸ Opciones Vulkan")
 
-            with patch("gui.get_vulkan_setup_status", return_value=fake_vk_missing):
+            with patch("ui.app.get_vulkan_setup_status", return_value=fake_vk_missing):
                 app._refresh_vulkan_status()
             self.assertTrue(app._vulkan_details_visible)
             self.assertEqual(app.vulkan_details_frame.winfo_manager(), "grid")
             self.assertEqual(app.vk_details_toggle_btn.cget("text"), "▾ Opciones Vulkan")
 
-            with patch("gui.get_vulkan_setup_status", return_value=fake_vk_ready):
+            with patch("ui.app.get_vulkan_setup_status", return_value=fake_vk_ready):
                 app._refresh_vulkan_status()
             self.assertFalse(app._vulkan_details_visible)
             app._toggle_vulkan_details()
@@ -979,8 +979,8 @@ class TestGuiHelpersAndApp(unittest.TestCase):
                 fake_started_proc.wait.return_value = 0
                 fake_started_proc.poll.return_value = 0
                 with (
-                    patch("gui.check_ffmpeg_available", return_value="ffmpeg"),
-                    patch("gui.subprocess.Popen", return_value=fake_started_proc),
+                    patch("ui.app.check_ffmpeg_available", return_value="ffmpeg"),
+                    patch("ui.app.subprocess.Popen", return_value=fake_started_proc),
                 ):
                     app._start_transcription()
                     if app._reader_thread is not None:
@@ -1028,7 +1028,7 @@ class TestGuiHelpersAndApp(unittest.TestCase):
                 self.assertEqual(app.open_out_btn.cget("border_width"), 2)
 
                 opened_out_dirs: list[Path] = []
-                with patch("gui._open_folder_in_explorer", side_effect=opened_out_dirs.append):
+                with patch("ui.app._open_folder_in_explorer", side_effect=opened_out_dirs.append):
                     app._open_output_dir()
                 self.assertFalse(app._output_highlight_active)
                 self.assertEqual(
@@ -1070,7 +1070,7 @@ class TestGuiHelpersAndApp(unittest.TestCase):
 
                 app.output_dir_var.set(str(tmp_p / "mi_salida"))
                 opened_dirs: list[Path] = []
-                with patch("gui._open_folder_in_explorer", side_effect=opened_dirs.append):
+                with patch("ui.app._open_folder_in_explorer", side_effect=opened_dirs.append):
                     app._open_logs_dir()
                 self.assertEqual(opened_dirs, [tmp_p / "mi_salida" / "logs"])
                 self.assertTrue((tmp_p / "mi_salida" / "logs").is_dir())

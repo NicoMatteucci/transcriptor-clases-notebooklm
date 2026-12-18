@@ -15,6 +15,7 @@ import time
 from typing import Literal
 import zipfile
 
+from src.asr_cleanup import clean_asr_repetitions
 from src.extractor import (
     DEFAULT_CHUNK_SIZE,
     VIDEO_EXTENSIONS,
@@ -30,7 +31,7 @@ from src.extractor import (
     is_supported_video_path,
     list_zip_videos,
 )
-from src.manifest import upsert_manifest_entry
+from src.manifest import upsert_manifest_entry, write_notebooklm_index
 from src.run_logger import (
     DEFAULT_WATCHDOG_SECONDS,
     RunLogger,
@@ -44,6 +45,7 @@ from src.transcriber import (
     DEFAULT_NUM_WORKERS,
     DEFAULT_VAD_MIN_SILENCE_MS,
     DEFAULT_VAD_SPEECH_PAD_MS,
+    TranscriptionResult,
     WhisperTranscriber,
     format_timestamp_hms,
     format_transcript_srt,
@@ -383,6 +385,24 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Conservar el audio extraído (.opus o .wav) en salida_clases/audio/ tras transcribir "
             "(si ya existe no vacío, se reutiliza sin re-extraer)."
+        ),
+    )
+    parser.add_argument(
+        "--clean-asr-loops",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Limpia automáticamente rachas degeneradas de caracteres y bucles de repetición ASR "
+            "(default: True; usá --no-clean-asr-loops para desactivarlo)."
+        ),
+    )
+    parser.add_argument(
+        "--write-index",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Genera/actualiza <output_dir>/transcripts/00_INDICE.md para NotebookLM "
+            "(default: True; usá --no-write-index para omitirlo)."
         ),
     )
     parser.add_argument(
@@ -887,7 +907,9 @@ def _run_pipeline(
     _out(f"Salida       : {args.output_dir.resolve()}")
     extra_flags = (
         f"Extraer SRT  : {'sí' if args.srt else 'no'} | "
-        f"Conservar audio ({audio_ext}): {'sí' if args.keep_audio else 'no'}"
+        f"Conservar audio ({audio_ext}): {'sí' if args.keep_audio else 'no'} | "
+        f"Limpiar bucles ASR: {'sí' if args.clean_asr_loops else 'no'} | "
+        f"Índice MD: {'sí' if args.write_index else 'no'}"
     )
     if args.force:
         extra_flags += " | Sobrescribir (--force): sí"
@@ -1293,6 +1315,27 @@ def _run_pipeline(
                 finish_progress()
 
             run_log.set_stage("format_save", entry.display_name)
+            if args.clean_asr_loops:
+                cleaned_segments, cleanup_stats = clean_asr_repetitions(result.segments)
+                run_log.log(
+                    f"Limpieza ASR '{entry.display_name}': {cleanup_stats.total_fixes} bucle(s)/racha(s) "
+                    f"(chars={cleanup_stats.char_runs_cleaned}, frases={cleanup_stats.phrase_loops_cleaned}, "
+                    f"modificados={cleanup_stats.segments_modified}, omitidos={cleanup_stats.segments_dropped})",
+                    prefix="ASR_CLEAN",
+                )
+                if cleanup_stats.total_fixes > 0:
+                    _out(
+                        f"    [ASR-CLEAN] Limpiados {cleanup_stats.total_fixes} bucle(s)/racha(s) "
+                        f"({cleanup_stats.segments_dropped} omitidos, {cleanup_stats.segments_modified} ajustados)."
+                    )
+                result = TranscriptionResult(
+                    segments=cleaned_segments,
+                    language=result.language,
+                    language_probability=result.language_probability,
+                    duration=result.duration,
+                    elapsed_seconds=result.elapsed_seconds,
+                )
+
             txt_content = format_transcript_txt(
                 title=entry.display_name,
                 result=result,
@@ -1454,6 +1497,21 @@ def _run_pipeline(
         finally:
             if not args.keep_audio:
                 _safe_unlink(audio_path)
+
+    # Actualizar 00_INDICE.md para NotebookLM si corresponde
+    if args.write_index and transcripts_dir.is_dir():
+        has_any_txt = any(
+            p.is_file() and p.stat().st_size > 0 for p in transcripts_dir.glob("*.txt")
+        )
+        if has_any_txt:
+            try:
+                index_path = write_notebooklm_index(
+                    args.output_dir,
+                    context_note=context_note,
+                )
+                _out(f"[INDICE] Actualizado: {index_path}")
+            except OSError as idx_exc:
+                _out(f"[WARN] No se pudo escribir 00_INDICE.md: {idx_exc}", prefix="WARN")
 
     # Limpiar carpeta audio/ si quedó vacía y no se pidió conservar audio
     if not args.keep_audio and audio_dir.is_dir():

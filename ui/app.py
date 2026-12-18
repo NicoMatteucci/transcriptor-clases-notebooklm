@@ -351,6 +351,8 @@ class RunConfig:
     srt: bool = False
     keep_audio: bool = False
     force: bool = False
+    clean_asr_loops: bool = True
+    write_index: bool = True
     log_file: Path | None = None
 
 
@@ -509,6 +511,8 @@ def build_cli_command(
         cmd.append("--keep-audio")
     if config.force:
         cmd.append("--force")
+    cmd.append("--clean-asr-loops" if config.clean_asr_loops else "--no-clean-asr-loops")
+    cmd.append("--write-index" if config.write_index else "--no-write-index")
     if config.log_file is not None:
         cmd.extend(["--log-file", str(config.log_file)])
     return cmd
@@ -1531,14 +1535,38 @@ class TranscriberApp(ctk.CTk, VideoPickerMixin):
         self.keep_audio_cb = self._register_lockable(
             ctk.CTkCheckBox(
                 out_row2,
-                text="Conservar audio (.opus / .wav)",
+                text="Conservar audio",
                 variable=self.keep_audio_var,
                 font=ctk.CTkFont(size=12),
                 checkbox_width=16,
                 checkbox_height=16,
             )
         )
-        self.keep_audio_cb.pack(side="left")
+        self.keep_audio_cb.pack(side="left", padx=(0, 14))
+
+        self.clean_asr_cb = self._register_lockable(
+            ctk.CTkCheckBox(
+                out_row2,
+                text="Limpiar bucles ASR",
+                variable=self.clean_asr_loops_var,
+                font=ctk.CTkFont(size=12),
+                checkbox_width=16,
+                checkbox_height=16,
+            )
+        )
+        self.clean_asr_cb.pack(side="left", padx=(0, 14))
+
+        self.write_index_cb = self._register_lockable(
+            ctk.CTkCheckBox(
+                out_row2,
+                text="Índice 00_INDICE.md",
+                variable=self.generate_index_var,
+                font=ctk.CTkFont(size=12),
+                checkbox_width=16,
+                checkbox_height=16,
+            )
+        )
+        self.write_index_cb.pack(side="left")
 
     def _build_progress_card(self) -> None:
         card = ctk.CTkFrame(self, corner_radius=10)
@@ -2673,6 +2701,8 @@ class TranscriberApp(ctk.CTk, VideoPickerMixin):
             srt=bool(self.srt_var.get()),
             keep_audio=bool(self.keep_audio_var.get()),
             force=bool(self.force_retranscribe_var.get()),
+            clean_asr_loops=bool(self.clean_asr_loops_var.get()),
+            write_index=bool(self.generate_index_var.get()),
         )
 
     def _start_transcription(self) -> None:

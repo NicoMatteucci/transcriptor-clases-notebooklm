@@ -8,8 +8,15 @@ import os
 from pathlib import Path
 from typing import Any
 
+from src.transcriber import (
+    DEFAULT_CONTEXT_NOTE,
+    format_timestamp_hms,
+    write_text_atomic,
+)
+
 MANIFEST_FILENAME = ".manifest.json"
 MANIFEST_SCHEMA_VERSION = 1
+INDEX_FILENAME = "00_INDICE.md"
 
 
 def get_manifest_path(output_dir: Path) -> Path:
@@ -106,3 +113,104 @@ def format_manifest_badge(entry: dict[str, Any] | None) -> str:
     if rtf_str:
         return f"✓ lista · {rtf_str}"
     return "✓ lista"
+
+
+def _escape_md_cell(value: str) -> str:
+    return value.replace("|", "\\|").replace("\r", " ").replace("\n", " ").strip()
+
+
+def _format_short_date(iso_str: str) -> str:
+    cleaned = iso_str.strip()
+    if len(cleaned) >= 16:
+        return cleaned[:16].replace("T", " ")
+    return cleaned or "—"
+
+
+def write_notebooklm_index(
+    output_dir: Path,
+    course_title: str | None = None,
+    context_note: str | None = None,
+) -> Path:
+    """Genera/actualiza atómicamente <output_dir>/transcripts/00_INDICE.md para NotebookLM."""
+    transcripts_dir = output_dir / "transcripts"
+    transcripts_dir.mkdir(parents=True, exist_ok=True)
+    index_path = transcripts_dir / INDEX_FILENAME
+
+    manifest = load_manifest(output_dir)
+    txt_files = sorted(
+        (p for p in transcripts_dir.glob("*.txt") if p.is_file() and p.stat().st_size > 0),
+        key=lambda p: p.name.casefold(),
+    )
+
+    title = (course_title or "").strip() or output_dir.resolve().name or "Clases Transcritas"
+    rows: list[str] = []
+    total_duration = 0.0
+
+    for idx, txt_file in enumerate(txt_files, start=1):
+        stem = txt_file.stem
+        entry = manifest.get(stem)
+        display_name = str(entry.get("display_name", stem)) if entry else stem
+
+        dur_val = entry.get("duration_seconds") if entry else None
+        if isinstance(dur_val, (int, float)) and dur_val > 0:
+            total_duration += float(dur_val)
+            dur_str = format_timestamp_hms(float(dur_val))
+        else:
+            dur_str = "—"
+
+        if entry:
+            engine = str(entry.get("engine", "")).strip()
+            model = shorten_model_tag(str(entry.get("model", "")).strip())
+            motor_str = f"{engine} / {model}" if engine and model else (model or engine or "—")
+            rtf_val = entry.get("rtf_total")
+            rtf_str = f"{float(rtf_val):.2f}x" if isinstance(rtf_val, (int, float)) else "—"
+            lang_str = str(entry.get("language", "—") or "—")
+            date_str = _format_short_date(str(entry.get("created_at", "")))
+        else:
+            motor_str = "—"
+            rtf_str = "—"
+            lang_str = "—"
+            date_str = datetime.fromtimestamp(txt_file.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+
+        rows.append(
+            f"| {idx} | {_escape_md_cell(display_name)} | `{_escape_md_cell(txt_file.name)}` "
+            f"| {dur_str} | {_escape_md_cell(motor_str)} | {rtf_str} | {lang_str} | {date_str} |"
+        )
+
+    total_dur_str = format_timestamp_hms(total_duration) if total_duration > 0 else "—"
+    effective_note = (context_note or "").strip() or DEFAULT_CONTEXT_NOTE
+    updated_now = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M")
+
+    lines: list[str] = [
+        f"# Índice de Transcripciones — {title}",
+        "",
+        f"- **Clases listas:** {len(txt_files)}",
+        f"- **Duración acumulada registrada:** {total_dur_str}",
+        f"- **Última actualización:** {updated_now}",
+        "",
+        "## Clases disponibles",
+        "",
+        "| # | Clase / Tema | Archivo .txt | Duración | Motor / Modelo | RTF | Idioma | Fecha |",
+        "| :---: | :--- | :--- | :---: | :--- | :---: | :---: | :---: |",
+    ]
+    if rows:
+        lines.extend(rows)
+    else:
+        lines.append("| — | *(Sin transcripciones listas todavía)* | — | — | — | — | — | — |")
+
+    lines.extend(
+        [
+            "",
+            "## Nota de contexto ASR y uso en NotebookLM",
+            "",
+            f"> {effective_note}",
+            "",
+            "**Tip para NotebookLM:** subí este archivo `00_INDICE.md` junto con los `.txt` de las "
+            "clases como fuentes del cuaderno para consultar rápidamente qué temas cubre cada clase "
+            "y pedir siempre citas con timestamp `[HH:MM:SS]`.",
+            "",
+        ]
+    )
+
+    write_text_atomic(index_path, "\n".join(lines))
+    return index_path

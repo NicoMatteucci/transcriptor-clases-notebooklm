@@ -25,6 +25,7 @@ from src.extractor import (
     FFmpegNotFoundError,
     VIDEO_EXTENSIONS,
     check_ffmpeg_available,
+    is_supported_video_path,
 )
 from src.run_logger import (
     append_log_line,
@@ -53,6 +54,7 @@ from ui.config_store import (
     load_gui_config,
     save_gui_config,
 )
+from ui.notifications import notify_batch_complete
 from ui.video_picker import (
     DetectedVideoItem,
     InputInspectionResult,
@@ -69,6 +71,8 @@ from ui.widgets import (
     OUTPUT_HIGHLIGHT_PULSE_MS,
     SPINNER_FRAMES,
     STAGE_STYLES,
+    HoverTooltip,
+    WindowsFileDropTarget,
     apply_option_menu_dimming,
     set_textbox_value,
     truncate_middle,
@@ -563,6 +567,24 @@ def set_windows_app_user_model_id(app_id: str = APP_USER_MODEL_ID) -> bool:
         return False
 
 
+def validate_dropped_path(raw_path: str | Path) -> tuple[Path | None, str | None]:
+    """Valida una ruta soltada por Drag & Drop (.zip, video soportado o carpeta)."""
+    path = Path(raw_path).expanduser()
+    if not path.exists():
+        return None, f"La ruta soltada no existe: {path}"
+    if path.is_dir():
+        return path, None
+    if path.is_file():
+        if path.suffix.lower() == ".zip" or is_supported_video_path(path):
+            return path, None
+        return (
+            None,
+            f"Formato no soportado al arrastrar '{path.name}' "
+            "(usá una carpeta, un .zip o un video .mp4/.mkv/.mov/.avi/.webm/.m4v).",
+        )
+    return None, f"No se pudo reconocer la entrada soltada: {path}"
+
+
 def _open_folder_in_explorer(folder: Path) -> None:
     """Abre una carpeta o archivo en el explorador/aplicación asociada del sistema."""
     if sys.platform == "win32":
@@ -619,6 +641,8 @@ class TranscriberApp(ctk.CTk, VideoPickerMixin):
         self._batch_total = 0
         self._batch_completed = 0
         self._last_batch_succeeded = 0
+        self._last_batch_skipped = 0
+        self._last_batch_failed = 0
         self._current_video_title = ""
         self._spinner_index = 0
         self._spinner_after_id: str | None = None
@@ -653,9 +677,12 @@ class TranscriberApp(ctk.CTk, VideoPickerMixin):
         self._lockable_widgets: list[Any] = []
         self._fw_only_widgets: list[Any] = []
         self._option_menu_default_colors: dict[Any, tuple[Any, Any]] = {}
+        self._tooltips: list[HoverTooltip] = []
+        self._drop_target: WindowsFileDropTarget | None = None
 
         self._build_variables()
         self._build_layout()
+        self._attach_tooltips()
         self._attach_variable_traces()
         self._apply_preset(DEFAULT_PRESET_NAME)
         self._load_default_electronics_context()
@@ -664,6 +691,7 @@ class TranscriberApp(ctk.CTk, VideoPickerMixin):
         self._update_interval_state()
         self._ui_ready = True
         self._refresh_collapsed_summaries()
+        self._setup_drag_and_drop()
 
         self.bind("<Configure>", self._on_root_configure, add="+")
         self.bind("<Unmap>", self._on_root_unmap, add="+")
@@ -1712,6 +1740,16 @@ class TranscriberApp(ctk.CTk, VideoPickerMixin):
         )
         self.console_activity_label.grid(row=0, column=1, sticky="w", padx=(14, 8))
 
+        self.notify_cb = ctk.CTkCheckBox(
+            top,
+            text="Avisar al terminar",
+            variable=self.notify_on_finish_var,
+            font=ctk.CTkFont(size=11),
+            checkbox_width=15,
+            checkbox_height=15,
+        )
+        self.notify_cb.grid(row=0, column=2, padx=(0, 8))
+
         self.open_logs_btn = ctk.CTkButton(
             top,
             text="Abrir logs",
@@ -1722,7 +1760,7 @@ class TranscriberApp(ctk.CTk, VideoPickerMixin):
             hover_color="#475569",
             command=self._open_logs_dir,
         )
-        self.open_logs_btn.grid(row=0, column=2, padx=(0, 6))
+        self.open_logs_btn.grid(row=0, column=3, padx=(0, 6))
 
         ctk.CTkButton(
             top,
@@ -1733,7 +1771,7 @@ class TranscriberApp(ctk.CTk, VideoPickerMixin):
             fg_color="#334155",
             hover_color="#475569",
             command=self._clear_console,
-        ).grid(row=0, column=3, padx=(0, 6))
+        ).grid(row=0, column=4, padx=(0, 6))
 
         ctk.CTkButton(
             top,
@@ -1744,7 +1782,7 @@ class TranscriberApp(ctk.CTk, VideoPickerMixin):
             fg_color="#334155",
             hover_color="#475569",
             command=self._copy_console,
-        ).grid(row=0, column=4)
+        ).grid(row=0, column=5)
 
         self.console_box = ctk.CTkTextbox(
             self.console_card,
@@ -1756,6 +1794,132 @@ class TranscriberApp(ctk.CTk, VideoPickerMixin):
             state="disabled",
         )
         self.console_box.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 8))
+
+    # --- Tooltips & Drag-and-Drop ---
+
+    def _add_tooltip(self, widget: Any, text: str) -> HoverTooltip:
+        tip = HoverTooltip(widget, text)
+        self._tooltips.append(tip)
+        return tip
+
+    def _attach_tooltips(self) -> None:
+        tooltip_specs: list[tuple[Any, str]] = [
+            (
+                self.beam_entry,
+                "beam_size: cantidad de hipótesis de decodificación. 1 es lo más rápido; "
+                "2–5 mejora precisión en español técnico a costa de más tiempo.",
+            ),
+            (
+                self.batch_entry,
+                "batch_size (faster-whisper): 0 o 1 corre secuencial; >= 2 activa "
+                "BatchedInferencePipeline (ej. 8 acelera notablemente en CPU).",
+            ),
+            (
+                self.threads_entry,
+                "cpu_threads: hilos físicos asignados al motor (10 en i9-10850KF CPU; "
+                "6 recomendado en GPU AMD Vulkan; 0 = automático).",
+            ),
+            (
+                self.workers_entry,
+                "num_workers (faster-whisper): workers concurrentes. Dejar en 1 evita "
+                "contención de caché/RAM en videos largos.",
+            ),
+            (
+                self.vad_silence_entry,
+                "vad_min_silence_ms: silencio mínimo en milisegundos para cortar "
+                "pausas largas con Silero VAD (ej. 500–800 ms).",
+            ),
+            (
+                self.vad_pad_entry,
+                "vad_speech_pad_ms: margen de audio (ms) conservado antes y después "
+                "de cada tramo de voz detectado por VAD.",
+            ),
+            (
+                self.no_prev_cb,
+                "Evita que Whisper arrastre errores o bucles de repetición de un "
+                "segmento al siguiente en clases de varias horas.",
+            ),
+            (
+                self.vk_best_of_entry,
+                "best_of (-bo) en whisper.cpp: candidatos evaluados. Usá 1 junto con "
+                "beam_size=1 para no penalizar velocidad por el default -bo 5.",
+            ),
+            (
+                self.vk_sns_cb,
+                "Suprime tokens de no-voz (-sns) como silencios, música o ruidos en whisper.cpp.",
+            ),
+            (
+                self.vk_nfa_cb,
+                "Desactiva Flash Attention (-nfa). Recomendado en drivers AMD Windows "
+                "para evitar cuelgues o artefactos.",
+            ),
+            (
+                self.vk_coop_cb,
+                "Define GGML_VK_DISABLE_COOPMAT=1 y COOPMAT2=1 para esquivar bugs de "
+                "matrices cooperativas en drivers AMD Adrenalin.",
+            ),
+            (
+                self.vk_f16_cb,
+                "Fuerza cálculo FP32 (GGML_VK_DISABLE_F16=1). Modo seguro si FP16 "
+                "cierra inesperadamente en tu GPU AMD.",
+            ),
+            (
+                self.force_cb,
+                "Re-transcribir (--force): vuelve a procesar los videos seleccionados "
+                "sobrescribiendo su .txt existente (anula el [SKIP]).",
+            ),
+            (
+                self.clean_asr_cb,
+                "Limpiar bucles ASR: elimina rachas degeneradas (ej. 'MMMMM...') y "
+                "bucles repetidos ('No, no...' x20) sin tocar fórmulas ni unidades.",
+            ),
+            (
+                self.keep_audio_cb,
+                "Conserva el audio extraído (.opus en faster-whisper o .wav 16 kHz en Vulkan) "
+                "y lo reutiliza en re-ejecuciones sin correr FFmpeg de nuevo.",
+            ),
+            (
+                self.write_index_cb,
+                "Genera/actualiza transcripts/00_INDICE.md con tabla de clases, "
+                "duraciones, modelos y RTF listo para subir a NotebookLM.",
+            ),
+        ]
+        for widget, text in tooltip_specs:
+            self._add_tooltip(widget, text)
+
+    def _setup_drag_and_drop(self) -> None:
+        if sys.platform != "win32":
+            return
+        drop_target = WindowsFileDropTarget(self, self.handle_dropped_paths)
+        if drop_target.attach():
+            self._drop_target = drop_target
+
+    def handle_dropped_paths(self, paths: list[Path] | list[str]) -> bool:
+        """Procesa archivos o carpetas arrastrados sobre la ventana principal."""
+        if not paths:
+            return False
+        if self._is_running:
+            self._append_console(
+                "[DROP] Hay una ejecución en curso; detenela antes de cambiar la entrada.\n"
+            )
+            return False
+
+        errors: list[str] = []
+        for raw in paths:
+            valid_path, err = validate_dropped_path(raw)
+            if valid_path is not None:
+                self.input_path_var.set(str(valid_path))
+                self._append_console(f"[DROP] Entrada cargada: {valid_path}\n")
+                self._trigger_inspection()
+                return True
+            if err:
+                errors.append(err)
+
+        if errors:
+            msg = errors[0]
+            self.input_summary_var.set(msg)
+            self._append_console(f"[DROP] {msg}\n")
+        return False
 
     # --- UI Helpers ---
 
@@ -2740,6 +2904,8 @@ class TranscriberApp(ctk.CTk, VideoPickerMixin):
         self._current_log_path = log_path
         self._last_batch_elapsed = None
         self._last_batch_succeeded = 0
+        self._last_batch_skipped = 0
+        self._last_batch_failed = 0
         self._batch_total = 0
         self._batch_completed = 0
         self._current_video_title = ""
@@ -2969,6 +3135,7 @@ class TranscriberApp(ctk.CTk, VideoPickerMixin):
             total = int(event.get("total", self._batch_total))
             completed = int(event.get("completed", self._batch_completed + 1))
             title = str(event.get("title", ""))
+            self._last_batch_skipped += 1
             self.video_title_var.set(f"[{idx}/{total}] {title} (ya transcrita · SKIP)")
             self._set_video_bar_indeterminate(False)
             self.video_progress.set(1.0)
@@ -3033,6 +3200,7 @@ class TranscriberApp(ctk.CTk, VideoPickerMixin):
         elif ev_type == "class_error":
             total = int(event.get("total", self._batch_total))
             completed = int(event.get("completed", self._batch_completed + 1))
+            self._last_batch_failed += 1
             self._set_video_bar_indeterminate(False)
             self._set_stage("Error en una clase (continuando)...", "error")
             self._update_batch_progress(completed, total)
@@ -3054,6 +3222,8 @@ class TranscriberApp(ctk.CTk, VideoPickerMixin):
             elapsed = float(event.get("elapsed_seconds", 0.0))
             self._last_batch_elapsed = elapsed
             self._last_batch_succeeded = max(self._last_batch_succeeded, succeeded)
+            self._last_batch_skipped = max(self._last_batch_skipped, skipped)
+            self._last_batch_failed = max(self._last_batch_failed, failed)
             self._update_batch_progress(succeeded + skipped + failed, total)
             self.batch_eta_var.set(
                 f"Finalizado en {format_timestamp_hms(elapsed)} "
@@ -3137,6 +3307,25 @@ class TranscriberApp(ctk.CTk, VideoPickerMixin):
         if should_highlight_output:
             self._start_output_highlight()
 
+        if not was_stopped:
+            is_err = returncode != 0
+            notif_title = (
+                "Transcripción finalizada con errores"
+                if is_err
+                else "Transcripción completada"
+            )
+            notif_msg = (
+                f"OK: {self._last_batch_succeeded} · Skip: {self._last_batch_skipped} · "
+                f"Errores: {self._last_batch_failed} · {format_timestamp_hms(final_elapsed)}"
+            )
+            notify_batch_complete(
+                notif_title,
+                notif_msg,
+                is_error=is_err,
+                enabled=bool(self.notify_on_finish_var.get()),
+                app_id=APP_USER_MODEL_ID,
+            )
+
     def _apply_app_icon(self) -> bool:
         """Aplica assets/app_icon.ico a la ventana principal y diálogos en Windows."""
         if sys.platform != "win32" or not self.app_icon_path.is_file():
@@ -3181,6 +3370,12 @@ class TranscriberApp(ctk.CTk, VideoPickerMixin):
                 pass
             self._icon_after_id = None
         self._save_persisted_config()
+        if self._drop_target is not None:
+            self._drop_target.detach()
+            self._drop_target = None
+        for tip in self._tooltips:
+            tip.destroy()
+        self._tooltips.clear()
         self._close_video_picker()
         self._cleanup_target_videos_tmp()
         self._stop_output_highlight()

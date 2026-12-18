@@ -733,6 +733,8 @@ class TestGuiHelpersAndApp(unittest.TestCase):
         )
         try:
             app.withdraw()
+            self.assertTrue(app.notify_on_finish_var.get())
+            app.notify_on_finish_var.set(False)
             if sys.platform == "win32":
                 self.assertTrue(app._apply_app_icon())
                 self.assertIsNotNone(app._icon_after_id)

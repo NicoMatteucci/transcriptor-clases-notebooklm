@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -29,6 +30,7 @@ from src.extractor import (
     is_supported_video_path,
     list_zip_videos,
 )
+from src.manifest import upsert_manifest_entry
 from src.run_logger import (
     DEFAULT_WATCHDOG_SECONDS,
     RunLogger,
@@ -384,6 +386,17 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--force",
+        "--overwrite",
+        dest="force",
+        action="store_true",
+        default=False,
+        help=(
+            "Volver a transcribir los videos seleccionados aunque ya exista su .txt "
+            "(anula el [SKIP] por defecto)."
+        ),
+    )
+    parser.add_argument(
         "--target-video",
         type=str,
         default=None,
@@ -619,11 +632,12 @@ def _count_remaining_pending(
     start_index: int,
     transcripts_dir: Path,
     remaining_limit: int | None,
+    force: bool = False,
 ) -> int:
     """Cuenta cuántas clases faltan procesar (excluyendo las que ya están listas para [SKIP])."""
     pending = 0
     for job in scheduled[start_index:]:
-        if not _is_transcript_ready(transcripts_dir / f"{job.output_stem}.txt"):
+        if force or not _is_transcript_ready(transcripts_dir / f"{job.output_stem}.txt"):
             pending += 1
     if remaining_limit is not None:
         return min(pending, remaining_limit)
@@ -875,6 +889,8 @@ def _run_pipeline(
         f"Extraer SRT  : {'sí' if args.srt else 'no'} | "
         f"Conservar audio ({audio_ext}): {'sí' if args.keep_audio else 'no'}"
     )
+    if args.force:
+        extra_flags += " | Sobrescribir (--force): sí"
     if target_video is not None:
         extra_flags += f" | Video objetivo: {target_video}"
     if args.target_videos_file is not None:
@@ -993,6 +1009,7 @@ def _run_pipeline(
         start_index=0,
         transcripts_dir=transcripts_dir,
         remaining_limit=args.limit,
+        force=bool(args.force),
     )
     emit_gui_event(
         gui_events,
@@ -1016,7 +1033,7 @@ def _run_pipeline(
         audio_path = audio_dir / f"{job.output_stem}{audio_ext}"
 
         prefix = f"[{idx}/{total}] {entry.display_name}"
-        if _is_transcript_ready(txt_path):
+        if not args.force and _is_transcript_ready(txt_path):
             _out(f"[SKIP] {prefix} -> ya existe {txt_path}")
             skipped += 1
             emit_gui_event(
@@ -1029,6 +1046,8 @@ def _run_pipeline(
                 completed=skipped + succeeded + failed,
             )
             continue
+        if args.force and _is_transcript_ready(txt_path):
+            _out(f"[FORCE] {prefix} -> sobrescribiendo {txt_path}")
 
         if args.limit is not None and (succeeded + failed) >= args.limit:
             _out(
@@ -1298,6 +1317,62 @@ def _run_pipeline(
             rtf_total = _format_rtf(video_elapsed, result.duration)
             rtf_transcribe = _format_rtf(result.elapsed_seconds, result.duration)
             rtf_total_val = (video_elapsed / result.duration) if result.duration > 0 else None
+            rtf_motor_val = (
+                (result.elapsed_seconds / result.duration) if result.duration > 0 else None
+            )
+
+            used_model = (
+                whisper_cpp_cfg.model_name
+                if engine == "whisper-cpp-vulkan" and whisper_cpp_cfg is not None
+                else runtime.model_name
+            )
+            used_device = "vulkan" if engine == "whisper-cpp-vulkan" else runtime.device
+            used_compute = "ggml" if engine == "whisper-cpp-vulkan" else runtime.compute_type
+            used_beam = (
+                whisper_cpp_cfg.beam_size
+                if engine == "whisper-cpp-vulkan" and whisper_cpp_cfg is not None
+                else runtime.beam_size
+            )
+            used_batch = 0 if engine == "whisper-cpp-vulkan" else runtime.batch_size
+            used_best_of = (
+                whisper_cpp_cfg.best_of
+                if engine == "whisper-cpp-vulkan" and whisper_cpp_cfg is not None
+                else None
+            )
+            try:
+                upsert_manifest_entry(
+                    args.output_dir,
+                    job.output_stem,
+                    {
+                        "basename": entry.basename,
+                        "display_name": entry.display_name,
+                        "safe_name": job.output_stem,
+                        "engine": engine,
+                        "model": used_model,
+                        "device": used_device,
+                        "compute_type": used_compute,
+                        "beam_size": used_beam,
+                        "batch_size": used_batch,
+                        "best_of": used_best_of,
+                        "duration_seconds": round(result.duration, 2),
+                        "elapsed_seconds": round(video_elapsed, 2),
+                        "extract_seconds": round(extract_elapsed, 2),
+                        "motor_seconds": round(result.elapsed_seconds, 2),
+                        "rtf_total": round(rtf_total_val, 4) if rtf_total_val is not None else None,
+                        "rtf_motor": round(rtf_motor_val, 4) if rtf_motor_val is not None else None,
+                        "segments": len(result.segments),
+                        "language": result.language,
+                        "language_probability": round(result.language_probability, 4),
+                        "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+                        "txt_path": str(txt_path),
+                        "srt_path": str(srt_path) if args.srt else None,
+                    },
+                )
+            except OSError as manifest_exc:
+                run_log.log(
+                    f"No se pudo actualizar .manifest.json: {manifest_exc}",
+                    prefix="WARN",
+                )
 
             _out(
                 f"    [OK] {len(result.segments)} segmentos | "
@@ -1332,6 +1407,7 @@ def _run_pipeline(
                 start_index=idx,
                 transcripts_dir=transcripts_dir,
                 remaining_limit=remaining_limit,
+                force=bool(args.force),
             )
             if remaining_pending > 0:
                 avg_seconds = sum(processed_video_times) / len(processed_video_times)

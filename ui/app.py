@@ -350,6 +350,7 @@ class RunConfig:
     timestamp_interval: int = 60
     srt: bool = False
     keep_audio: bool = False
+    force: bool = False
     log_file: Path | None = None
 
 
@@ -506,6 +507,8 @@ def build_cli_command(
         cmd.append("--srt")
     if config.keep_audio:
         cmd.append("--keep-audio")
+    if config.force:
+        cmd.append("--force")
     if config.log_file is not None:
         cmd.extend(["--log-file", str(config.log_file)])
     return cmd
@@ -623,10 +626,12 @@ class TranscriberApp(ctk.CTk, VideoPickerMixin):
         self._cached_part_mb: float | None = None
         self._detected_items: list[DetectedVideoItem] = []
         self._ready_basenames: set[str] = set()
+        self._manifest_entries: dict[str, dict[str, Any]] = {}
         self._video_row_vars: dict[str, ctk.BooleanVar] = {}
         self._video_row_frames: dict[str, ctk.CTkFrame] = {}
         self._video_row_checkboxes: list[ctk.CTkCheckBox] = []
         self._video_row_badges: dict[str, ctk.CTkLabel] = {}
+        self._video_row_open_btns: dict[str, ctk.CTkButton] = {}
         self._video_picker_popup: ctk.CTkToplevel | None = None
         self._video_picker_scroll: ctk.CTkScrollableFrame | None = None
         self._video_picker_search_entry: ctk.CTkEntry | None = None
@@ -708,6 +713,7 @@ class TranscriberApp(ctk.CTk, VideoPickerMixin):
         self.timestamp_interval_var = ctk.StringVar(value="60")
         self.srt_var = ctk.BooleanVar(value=False)
         self.keep_audio_var = ctk.BooleanVar(value=False)
+        self.force_retranscribe_var = ctk.BooleanVar(value=False)
         self.clean_asr_loops_var = ctk.BooleanVar(value=True)
         self.generate_index_var = ctk.BooleanVar(value=True)
         self.notify_on_finish_var = ctk.BooleanVar(value=True)
@@ -900,7 +906,19 @@ class TranscriberApp(ctk.CTk, VideoPickerMixin):
             state="disabled",
             command=self._select_pending_videos,
         )
-        self.select_pending_btn.grid(row=0, column=1, sticky="e")
+        self.select_pending_btn.grid(row=0, column=1, sticky="e", padx=(0, 8))
+
+        self.force_cb = self._register_lockable(
+            ctk.CTkCheckBox(
+                picker_row,
+                text="Re-transcribir",
+                variable=self.force_retranscribe_var,
+                font=ctk.CTkFont(size=11),
+                checkbox_width=16,
+                checkbox_height=16,
+            )
+        )
+        self.force_cb.grid(row=0, column=2, sticky="e")
 
         self.input_summary_label = ctk.CTkLabel(
             self.input_body,
@@ -2289,6 +2307,7 @@ class TranscriberApp(ctk.CTk, VideoPickerMixin):
         self.timestamp_interval_var.set("60")
         self.srt_var.set(False)
         self.keep_audio_var.set(False)
+        self.force_retranscribe_var.set(False)
         self.auto_collapse_var.set(True)
         self.clean_asr_loops_var.set(True)
         self.generate_index_var.set(True)
@@ -2380,6 +2399,19 @@ class TranscriberApp(ctk.CTk, VideoPickerMixin):
             _open_folder_in_explorer(target)
         except OSError as exc:
             messagebox.showerror("Error al abrir carpeta", f"No se pudo abrir '{target}':\n{exc}")
+
+    def _open_transcript_file(self, item: DetectedVideoItem) -> None:
+        txt_path = self._resolve_output_dir_path() / "transcripts" / f"{item.safe_name}.txt"
+        if not txt_path.is_file():
+            messagebox.showinfo(
+                "Archivo no encontrado",
+                f"Todavía no existe la transcripción:\n{txt_path}",
+            )
+            return
+        try:
+            _open_folder_in_explorer(txt_path)
+        except OSError as exc:
+            messagebox.showerror("Error al abrir archivo", f"No se pudo abrir '{txt_path}':\n{exc}")
 
     def _open_logs_dir(self) -> None:
         base = self._resolve_output_dir_path()
@@ -2640,6 +2672,7 @@ class TranscriberApp(ctk.CTk, VideoPickerMixin):
             timestamp_interval=interval,
             srt=bool(self.srt_var.get()),
             keep_audio=bool(self.keep_audio_var.get()),
+            force=bool(self.force_retranscribe_var.get()),
         )
 
     def _start_transcription(self) -> None:

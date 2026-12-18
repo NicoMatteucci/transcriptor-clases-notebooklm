@@ -13,6 +13,7 @@ import customtkinter as ctk
 
 from main import collect_input_sources
 from src.extractor import build_video_entry_from_file, list_zip_videos
+from src.manifest import format_manifest_badge, load_manifest
 from ui.widgets import format_bytes, truncate_middle
 
 
@@ -169,10 +170,12 @@ class VideoPickerMixin:
     _is_running: bool
     _detected_items: list[DetectedVideoItem]
     _ready_basenames: set[str]
+    _manifest_entries: dict[str, dict[str, Any]]
     _video_row_vars: dict[str, ctk.BooleanVar]
     _video_row_frames: dict[str, ctk.CTkFrame]
     _video_row_checkboxes: list[ctk.CTkCheckBox]
     _video_row_badges: dict[str, ctk.CTkLabel]
+    _video_row_open_btns: dict[str, ctk.CTkButton]
     _video_picker_popup: ctk.CTkToplevel | None
     _video_picker_scroll: ctk.CTkScrollableFrame | None
     _video_picker_search_entry: ctk.CTkEntry | None
@@ -204,9 +207,11 @@ class VideoPickerMixin:
         self._video_row_frames.clear()
         self._video_row_checkboxes.clear()
         self._video_row_badges.clear()
+        self._video_row_open_btns.clear()
 
         if not self._detected_items:
             self._ready_basenames = set()
+            self._manifest_entries = {}
             self.video_picker_btn_var.set(
                 f"{placeholder or 'Sin videos cargados'}   ▾"
                 if placeholder and len(placeholder) <= 44
@@ -216,8 +221,10 @@ class VideoPickerMixin:
             self._update_video_selection_summary()
             return
 
-        ready = get_ready_basenames(self._detected_items, self._resolve_output_dir_path())  # type: ignore[attr-defined]
+        out_dir = self._resolve_output_dir_path()  # type: ignore[attr-defined]
+        ready = get_ready_basenames(self._detected_items, out_dir)
         self._ready_basenames = ready
+        self._manifest_entries = load_manifest(out_dir)
         for item in self._detected_items:
             self._video_row_vars[item.basename] = ctk.BooleanVar(value=True)
 
@@ -239,8 +246,10 @@ class VideoPickerMixin:
             self._video_picker_popup.lift()
             return True
 
-        ready = get_ready_basenames(self._detected_items, self._resolve_output_dir_path())  # type: ignore[attr-defined]
+        out_dir = self._resolve_output_dir_path()  # type: ignore[attr-defined]
+        ready = get_ready_basenames(self._detected_items, out_dir)
         self._ready_basenames = ready
+        self._manifest_entries = load_manifest(out_dir)
         multi_source = len({item.source_name for item in self._detected_items}) > 1
 
         popup = ctk.CTkToplevel(self)  # type: ignore[arg-type]
@@ -375,6 +384,7 @@ class VideoPickerMixin:
         self._video_row_frames.clear()
         self._video_row_checkboxes.clear()
         self._video_row_badges.clear()
+        self._video_row_open_btns.clear()
 
         for idx, item in enumerate(self._detected_items):
             var = self._video_row_vars.get(item.basename)
@@ -404,18 +414,39 @@ class VideoPickerMixin:
             )
             cb.grid(row=0, column=0, sticky="w", padx=(2, 6))
 
+            is_ready = item.basename in ready
+            badge_text = (
+                format_manifest_badge(self._manifest_entries.get(item.safe_name))
+                if is_ready
+                else ""
+            )
             badge = ctk.CTkLabel(
                 row_frame,
-                text="✓ lista" if item.basename in ready else "",
+                text=badge_text,
                 font=ctk.CTkFont(size=10, weight="bold"),
                 text_color="#4ade80",
                 anchor="e",
+                height=20,
             )
-            badge.grid(row=0, column=1, sticky="e", padx=(4, 6))
+            badge.grid(row=0, column=1, sticky="e", padx=(4, 4))
+
+            open_btn = ctk.CTkButton(
+                row_frame,
+                text="Abrir .txt",
+                width=58,
+                height=20,
+                font=ctk.CTkFont(size=10),
+                fg_color="#1e293b",
+                hover_color="#334155",
+                command=lambda it=item: self._open_transcript_file(it),  # type: ignore[misc]
+            )
+            if is_ready:
+                open_btn.grid(row=0, column=2, sticky="e", padx=(2, 4))
 
             self._video_row_frames[item.basename] = row_frame
             self._video_row_checkboxes.append(cb)
             self._video_row_badges[item.basename] = badge
+            self._video_row_open_btns[item.basename] = open_btn
 
         self._video_picker_empty_label = ctk.CTkLabel(
             scroll,
@@ -525,6 +556,7 @@ class VideoPickerMixin:
         self._video_row_frames.clear()
         self._video_row_checkboxes.clear()
         self._video_row_badges.clear()
+        self._video_row_open_btns.clear()
         self._last_root_pos = None
 
         if popup is not None:
@@ -590,20 +622,40 @@ class VideoPickerMixin:
             var.set(False)
         self._update_video_selection_summary()
 
-    def _select_pending_videos(self) -> None:
-        ready = get_ready_basenames(self._detected_items, self._resolve_output_dir_path())  # type: ignore[attr-defined]
-        self._ready_basenames = ready
+    def _apply_ready_row_indicators(self) -> None:
+        items_by_basename = {item.basename: item for item in self._detected_items}
         for basename, badge in self._video_row_badges.items():
-            badge.configure(text="✓ lista" if basename in ready else "")
+            is_ready = basename in self._ready_basenames
+            item = items_by_basename.get(basename)
+            if is_ready and item is not None:
+                badge.configure(
+                    text=format_manifest_badge(self._manifest_entries.get(item.safe_name))
+                )
+            else:
+                badge.configure(text="")
+            open_btn = self._video_row_open_btns.get(basename)
+            if open_btn is not None:
+                if is_ready:
+                    open_btn.grid(row=0, column=2, sticky="e", padx=(2, 4))
+                else:
+                    open_btn.grid_forget()
+
+    def _select_pending_videos(self) -> None:
+        out_dir = self._resolve_output_dir_path()  # type: ignore[attr-defined]
+        ready = get_ready_basenames(self._detected_items, out_dir)
+        self._ready_basenames = ready
+        self._manifest_entries = load_manifest(out_dir)
+        self._apply_ready_row_indicators()
         for basename, var in self._video_row_vars.items():
             var.set(basename not in ready)
         self._update_video_selection_summary()
 
     def _refresh_ready_badges(self) -> None:
-        ready = get_ready_basenames(self._detected_items, self._resolve_output_dir_path())  # type: ignore[attr-defined]
+        out_dir = self._resolve_output_dir_path()  # type: ignore[attr-defined]
+        ready = get_ready_basenames(self._detected_items, out_dir)
         self._ready_basenames = ready
-        for basename, badge in self._video_row_badges.items():
-            badge.configure(text="✓ lista" if basename in ready else "")
+        self._manifest_entries = load_manifest(out_dir)
+        self._apply_ready_row_indicators()
         self._update_video_selection_summary()
 
     def _update_video_selection_summary(self) -> None:

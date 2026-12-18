@@ -27,8 +27,13 @@ salida_clases/
 models/
 tools/whisper_cpp/
 
+# Ejecutable launcher compilado localmente (fuente e icono se versionan)
+TranscriptorClases.exe
+launcher/*.exe
+
 # Temporales y logs sueltos
 *.part
+*.tmp
 *.log
 *.dump_req
 *.dump_done

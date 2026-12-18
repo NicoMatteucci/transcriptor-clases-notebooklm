@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import codecs
 from collections.abc import Sequence
+import ctypes
 from dataclasses import dataclass, field, replace
 import json
 import os
@@ -51,6 +52,8 @@ from src.whisper_cpp_backend import (
     DEFAULT_VULKAN_MODEL,
     get_vulkan_setup_status,
 )
+
+APP_USER_MODEL_ID = "NicoMatteucci.TranscriptorClases.NotebookLM"
 
 MODE_CPU = "CPU (i9-10850KF)"
 MODE_AMD_VULKAN = "GPU AMD (Vulkan)"
@@ -697,6 +700,18 @@ def terminate_process_tree(proc: subprocess.Popen[bytes]) -> None:
             pass
 
 
+def set_windows_app_user_model_id(app_id: str = APP_USER_MODEL_ID) -> bool:
+    """Registra el AppUserModelID en Windows para mostrar el icono propio en la barra de tareas."""
+    if sys.platform != "win32":
+        return False
+    try:
+        shell32 = ctypes.windll.shell32  # type: ignore[attr-defined]
+        hr = shell32.SetCurrentProcessExplicitAppUserModelID(str(app_id))
+        return hr == 0
+    except (AttributeError, OSError):
+        return False
+
+
 def _open_folder_in_explorer(folder: Path) -> None:
     """Abre una carpeta en el explorador del sistema."""
     if sys.platform == "win32":
@@ -728,10 +743,15 @@ class TranscriberApp(ctk.CTk):
         self.project_dir = Path(__file__).resolve().parent
         self.main_py = self.project_dir / "main.py"
         self.setup_gpu_ps1 = self.project_dir / "setup_gpu_vulkan.ps1"
+        self.app_icon_path = self.project_dir / "assets" / "app_icon.ico"
 
         self.title("Transcriptor de Clases → NotebookLM")
         self.geometry("1120x900")
         self.minsize(920, 720)
+        self._icon_after_id: str | None = None
+        self._apply_app_icon()
+        if sys.platform == "win32":
+            self._icon_after_id = self.after(250, self._reapply_app_icon)
 
         self._process: subprocess.Popen[bytes] | None = None
         self._reader_thread: threading.Thread | None = None
@@ -3159,6 +3179,25 @@ class TranscriberApp(ctk.CTk):
         if should_highlight_output:
             self._start_output_highlight()
 
+    def _apply_app_icon(self) -> bool:
+        """Aplica assets/app_icon.ico a la ventana principal y diálogos en Windows."""
+        if sys.platform != "win32" or not self.app_icon_path.is_file():
+            return False
+        icon_str = str(self.app_icon_path)
+        try:
+            self.iconbitmap(default=icon_str)
+            return True
+        except Exception:
+            try:
+                self.wm_iconbitmap(icon_str)
+                return True
+            except Exception:
+                return False
+
+    def _reapply_app_icon(self) -> None:
+        self._icon_after_id = None
+        self._apply_app_icon()
+
     def _on_close_window(self) -> None:
         if self._process is not None and self._process.poll() is None:
             confirm = messagebox.askyesno(
@@ -3171,6 +3210,12 @@ class TranscriberApp(ctk.CTk):
                 return
             self._stop_requested = True
             terminate_process_tree(self._process)
+        if self._icon_after_id is not None:
+            try:
+                self.after_cancel(self._icon_after_id)
+            except Exception:
+                pass
+            self._icon_after_id = None
         self._cleanup_target_videos_tmp()
         self._stop_output_highlight()
         self._stop_activity_spinner("idle")
@@ -3178,6 +3223,7 @@ class TranscriberApp(ctk.CTk):
 
 
 def main() -> int:
+    set_windows_app_user_model_id()
     app = TranscriberApp()
     app.mainloop()
     return 0

@@ -8,9 +8,26 @@ Soporta tanto **CPU acelerado por lotes (`faster-whisper` batched en Intel Core 
 
 La forma más cómoda de usar el proyecto es con la aplicación de escritorio en modo oscuro (**CustomTkinter**):
 
-1. Hacé doble clic en **`transcribir_gui.cmd`** (o ejecutá `.\transcribir_gui.cmd` desde PowerShell/CMD).
+1. Hacé doble clic en **`TranscriptorClases.exe`** (launcher nativo con icono propio, ver abajo cómo compilarlo) o en **`transcribir_gui.cmd`** (o ejecutá `.\transcribir_gui.cmd` desde PowerShell/CMD).
    - La primera vez, si falta `.venv` o todavía no está instalado `customtkinter`, el lanzador instala `requirements.txt` automáticamente en consola y luego abre la app.
-   - En las aperturas siguientes se abre directo con `pythonw.exe`, sin dejar ninguna ventana negra detrás.
+   - En las aperturas siguientes se abre directo con `pythonw.exe`, sin dejar ninguna ventana negra detrás y con su propio icono en la ventana y en la barra de tareas (`AppUserModelID`).
+
+### Compilar el launcher nativo (`TranscriptorClases.exe`) y el icono
+
+Podés compilar el ejecutable liviano (~52 KB, usando `csc.exe` integrado en Windows, sin instalar Visual Studio ni PyInstaller) y crear un acceso directo en tu Escritorio:
+
+```powershell
+# Compilar TranscriptorClases.exe embebiendo assets\app_icon.ico
+.\build_exe.ps1
+
+# Compilar y crear acceso directo "Transcriptor de Clases" en el Escritorio
+.\build_exe.ps1 -CreateDesktopShortcut
+
+# Regenerar el icono multi-resolución (16, 32, 48, 64, 256 px) y recompilar
+.\build_exe.ps1 -RegenerateIcon
+```
+
+*(El archivo `TranscriptorClases.exe` compilado se ignora en Git; el código fuente `launcher/TranscriptorLauncher.cs`, `build_exe.ps1`, `scripts/generate_icon.ps1` y `assets/app_icon.ico` sí quedan versionados.)*
 2. **Selector de entrada con checklist múltiple:** elegí una **Carpeta**, un **Archivo `.zip`** o un **Video suelto** para listar automáticamente todos los videos encontrados con checkboxes (marcados por defecto), tamaño y badge verde **`✓ lista`** si ya existe su `.txt` en la carpeta de salida.
    - Usá los botones **`Todos`**, **`Ninguno`** o **`Solo pendientes`** para elegir un subconjunto exacto sin tipear nombres ni tildes (1 video usa `--target-video`, varios usan `--target-videos-file` temporal y todos procesan el lote completo).
    - Cambiar la **Carpeta salida** o terminar una corrida refresca los badges **`✓ lista`** sin pisar tu selección actual.
@@ -151,6 +168,8 @@ Variables soportadas: `TRANSCRIBE_ENGINE`, `TRANSCRIBE_DEVICE`, `TRANSCRIBE_COMP
 
 ## Estructura del proyecto
 
+- `build_exe.ps1` / `launcher/TranscriptorLauncher.cs`: compilan el ejecutable liviano `TranscriptorClases.exe` vía `csc.exe` con icono embebido y opción `-CreateDesktopShortcut`.
+- `scripts/generate_icon.ps1` / `assets/app_icon.ico`: generador e icono multi-resolución (`16, 32, 48, 64, 256` px) usado por la ventana GUI (`AppUserModelID`) y por el launcher `.exe`.
 - `transcribir_gui.cmd` / `gui.py`: lanzador de doble clic e interfaz gráfica (CustomTkinter) con tarjetas plegables (`Compactar config`, `Auto-plegar al iniciar`), checklist múltiple de videos con badges `✓ lista`, selector **Modo CPU / GPU AMD Vulkan / GPU NVIDIA**, presets, botón **Preparar GPU AMD (Auto-setup)**, panel de contexto Electrónica Aplicada, resaltado verde de `Abrir carpeta`, progreso en vivo y mini terminal.
 - `setup_gpu_vulkan.ps1`: instalador automático e idempotente de `whisper-cli.exe` + DLLs Vulkan, modelo `ggml-*.bin` y Silero VAD v6.2.0.
 - `transcribir.cmd` / `transcribir.ps1` / `transcribir.sh`: lanzadores de consola con auto-setup de `.venv`.

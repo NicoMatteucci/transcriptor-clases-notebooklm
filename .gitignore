@@ -14,6 +14,7 @@ __pycache__/
 # Archivos de entrada y salida pesados
 *.zip
 salida_clases/
+salida_clases_*/
 *.opus
 *.wav
 *.mp4
@@ -40,6 +41,7 @@ launcher/*.exe
 *.log
 *.dump_req
 *.dump_done
+transcribe_sel_*.txt
 
 # Sistema operativo / editores
 .DS_Store

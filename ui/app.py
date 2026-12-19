@@ -60,11 +60,9 @@ from ui.video_picker import (
     InputInspectionResult,
     VideoPickerMixin,
     format_collapsed_input_summary,
-    get_ready_basenames,
     inspect_input_path,
 )
 from ui.widgets import (
-    DIMMED_OPTION_COLOR,
     OUTPUT_HIGHLIGHT_BORDER_COLORS,
     OUTPUT_HIGHLIGHT_FG_COLOR,
     OUTPUT_HIGHLIGHT_HOVER_COLOR,

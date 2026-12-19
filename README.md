@@ -211,7 +211,7 @@ En GitHub Actions, `.github/workflows/ci.yml` ejecuta automáticamente en `windo
 
 - `build_exe.ps1` / `launcher/TranscriptorLauncher.cs`: compilan el ejecutable liviano `TranscriptorClases.exe` vía `csc.exe` con icono embebido y opción `-CreateDesktopShortcut`.
 - `scripts/generate_icon.ps1` / `assets/app_icon.ico`: generador e icono multi-resolución (`16, 32, 48, 64, 256` px) usado por la ventana GUI (`AppUserModelID`) y por el launcher `.exe`.
-- `transcribir_gui.cmd` / `gui.py`: lanzador de doble clic y entrypoint fino que re-exporta la API pública de `ui/` y lanza la aplicación.
+- `transcribir_gui.cmd` / `gui.py`: lanzador de doble clic (también invocado automáticamente por `TranscriptorClases.exe` como fallback de primer inicio si falta `.venv` o `customtkinter`) y entrypoint fino que re-exporta la API pública de `ui/` y lanza la aplicación.
 - `ui/`: interfaz gráfica modular en CustomTkinter:
   - `ui/app.py`: `TranscriberApp`, `RunConfig`, presets filtrados por modo, tarjetas plegables, panel Vulkan compacto, protocolo `--gui-events`, Drag & Drop, notificaciones y mini terminal.
   - `ui/video_picker.py`: desplegable multi-select flotante con buscador, botones `Todos` / `Ninguno` / `Solo pendientes`, badges de `.manifest.json` y botón `Abrir .txt`.

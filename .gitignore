@@ -27,9 +27,15 @@ salida_clases_*/
 # Binarios y modelos locales de whisper.cpp
 models/
 tools/whisper_cpp/
+*.bin
+*.dll
 
-# Configuración local de la GUI (rutas personales)
+# Configuración local de la GUI y secretos
 config.json
+.env
+.env.*
+*.pem
+*.key
 
 # Ejecutable launcher compilado localmente (fuente e icono se versionan)
 TranscriptorClases.exe

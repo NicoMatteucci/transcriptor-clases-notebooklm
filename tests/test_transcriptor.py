@@ -677,7 +677,7 @@ class TestGuiHelpersAndApp(unittest.TestCase):
         self.assertEqual(gui.format_collapsed_input_summary("", [], set()), "Sin entrada seleccionada")
         self.assertTrue(
             gui.format_collapsed_input_summary(
-                "drive-download-20261218-002.zip",
+                "clases-curso-2026-lote-002.zip",
                 sample_items,
                 {"Clase 01.mp4", "Clase 02.mp4", "Clase 18.mp4"},
             ).endswith("· 3/3 videos")

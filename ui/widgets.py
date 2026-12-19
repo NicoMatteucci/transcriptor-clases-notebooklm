@@ -45,7 +45,7 @@ def format_bytes(num_bytes: int) -> str:
 
 
 def truncate_middle(text: str, max_len: int) -> str:
-    """Acorta nombres largos conservando inicio y final (ej. drive-download-...-002.zip)."""
+    """Acorta nombres largos conservando inicio y final (ej. clases-curso-...-002.zip)."""
     if len(text) <= max_len or max_len < 7:
         return text
     avail = max_len - 3

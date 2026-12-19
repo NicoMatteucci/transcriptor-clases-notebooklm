@@ -1,8 +1,32 @@
 # Transcriptor de Clases (ZIP o Video) para NotebookLM
 
-Herramienta en Python (con **interfaz gráfica** y **CLI**) para procesar archivos `.zip` descargados de Google Drive con clases virtuales grabadas (videos de 2+ horas / ~1 GB+) **sin descomprimir el ZIP completo**, o **videos sueltos** (`.mp4`, `.mkv`, `.mov`, `.avi`, `.webm`, `.m4v`), generando transcripciones limpias con timestamps y contexto técnico listas para **NotebookLM**.
+Aplicación de escritorio y CLI en Python para **transcribir localmente clases grabadas y videos largos** (2+ horas / ~1 GB+) empaquetados en archivos `.zip` **sin descomprimir el archivo completo**, o desde **videos sueltos** (`.mp4`, `.mkv`, `.mov`, `.avi`, `.webm`, `.m4v`), generando transcripciones `.txt` limpias con timestamps, índice `00_INDICE.md` y metadatos listos para estudiar en **NotebookLM**.
 
-Soporta tanto **CPU acelerado por lotes (`faster-whisper` batched en Intel Core i9-10850KF)** como **GPU AMD Radeon RX 5600 XT vía `whisper.cpp` Vulkan** (con auto-setup en un clic) y **GPU NVIDIA CUDA**, para que puedas comparar velocidad y calidad sobre una misma clase.
+### Qué resuelve y hardware soportado
+
+- **Sin explotar el disco ni la nube:** extrae audio liviano mono 16 kHz vía streaming (`ffmpeg pipe:0` con fallback temporal atómico) y procesa todo 100 % en local.
+- **Multi-motor para aprovechar tu hardware:**
+  - **CPU multi-núcleo (`faster-whisper` `int8` + `BatchedInferencePipeline`)** — perfiles listos para CPU de escritorio (referencia: Intel Core i9-10850KF).
+  - **GPU AMD en Windows (`whisper.cpp` con backend Vulkan + Silero VAD)** — perfiles optimizados para Radeon RX 5600 XT (6 GB VRAM) y otras GPU Vulkan, con instalador automático `setup_gpu_vulkan.ps1`.
+  - **GPU NVIDIA (`faster-whisper` CUDA `float16`)**.
+- **Reanudable y pensado para lotes largos:** saltea automáticamente clases ya listas (`[SKIP]`), ofrece re-transcripción selectiva (`--force`), limpieza opcional de bucles ASR, logs persistentes con watchdog `faulthandler` y una GUI en CustomTkinter con launcher nativo `.exe`.
+
+## Instalación rápida (Windows)
+
+```powershell
+# 1. Clonar el repositorio y entrar a la carpeta del proyecto
+git clone https://github.com/NicoMatteucci/transcriptor-clases-notebooklm.git
+cd transcriptor-clases-notebooklm
+
+# 2. Instalar FFmpeg (si aún no está en el PATH) y reiniciar la terminal
+winget install Gyan.FFmpeg
+
+# 3. Abrir la GUI (la primera vez crea .venv e instala requirements.txt automáticamente)
+.\transcribir_gui.cmd
+
+# 4. (Opcional) Compilar el launcher nativo TranscriptorClases.exe con icono propio
+.\build_exe.ps1 -CreateDesktopShortcut
+```
 
 ## Interfaz gráfica (GUI)
 
@@ -229,4 +253,11 @@ En GitHub Actions, `.github/workflows/ci.yml` ejecuta automáticamente en `windo
   - `src/asr_cleanup.py`: post-filtro opcional para eliminar bucles degenerados de ASR sin tocar terminología técnica.
   - `src/run_logger.py`: logger persistente por corrida, heartbeat periódico, watchdog `faulthandler` (con señal `.dump_req` / `.dump_done` compatible con Windows) y lector de pipes `read1(4096)`.
 - `tests/`: suite de tests unitarios (`unittest` / `pytest`) cubriendo extractor, backend Vulkan, logger, configuración persistente, manifiesto/`--force`, limpieza ASR/`00_INDICE.md` y UX de la GUI.
-- `pyproject.toml`, `.github/workflows/ci.yml`, `LICENSE` (MIT) y `requirements.txt` (`faster-whisper>=1.1.0`, `av>=11,<19`, `customtkinter>=5.2.2`).
+- `pyproject.toml`, `.github/workflows/ci.yml`, `LICENSE` (MIT), `THIRD_PARTY_NOTICES.md` y `requirements.txt` (`faster-whisper>=1.1.0`, `av>=11,<19`, `customtkinter>=5.2.2`).
+
+## Licencia, créditos y uso responsable
+
+- **Licencia propia:** el código fuente y scripts de este proyecto se publican bajo licencia **[MIT](LICENSE)** (`Copyright (c) 2026 NicoMatteucci`).
+- **Componentes y créditos de terceros:** este proyecto se apoya en herramientas y librerías de código abierto como **`faster-whisper`**, **`whisper.cpp`**, **OpenAI Whisper**, **Silero VAD**, **`CustomTkinter`**, **`CTranslate2`**, **`onnxruntime`**, **`huggingface_hub`**, **`PyAV`** (`av`) y **`FFmpeg`**. Podés consultar el detalle de licencias, fuentes oficiales y notas de redistribución en **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**.
+- **Sin redistribución de modelos ni binarios externos:** este repositorio contiene únicamente código fuente y scripts de automatización; **no** incluye ni redistribuye entornos virtuales, modelos de IA, binarios compilados de `whisper.cpp`/`FFmpeg` ni material audiovisual de terceros.
+- **Uso responsable:** los derechos de propiedad intelectual sobre clases grabadas, charlas o videos de terceros pertenecen a sus respectivos autores e instituciones. Procesá únicamente material propio o para el cual cuentes con autorización de uso.
